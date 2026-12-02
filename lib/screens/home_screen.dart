@@ -6,6 +6,7 @@ import 'package:video_player/video_player.dart';
 import '../models/mafix_job.dart';
 import '../services/api_service.dart';
 import 'settings_screen.dart';
+import '../widgets/character_reference_card.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -985,7 +986,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
           backendCard(),
 
-          const SizedBox(height: 16),
+const SizedBox(height: 16),
+
+const CharacterReferenceCard(),
+
+const SizedBox(height: 16),
 
           TextField(
             controller: prompt,
