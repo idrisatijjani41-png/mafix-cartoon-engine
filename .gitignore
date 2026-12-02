@@ -1,0 +1,53 @@
+Dart and Flutter
+
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.metadata
+
+Android build files
+
+android/.gradle/
+android/local.properties
+android/key.properties
+android/app/debug/
+android/app/profile/
+android/app/release/
+
+IDE files
+
+.idea/
+*.iml
+.vscode/
+
+Operating system files
+
+.DS_Store
+Thumbs.db
+
+Secrets and environment files
+
+.env
+.env.*
+!.env.example
+secrets/
+*.keystore
+*.jks
+
+Logs
+
+*.log
+
+Test coverage
+
+coverage/
+
+Temporary files
+
+*.tmp
+*.swp
+*.bak
