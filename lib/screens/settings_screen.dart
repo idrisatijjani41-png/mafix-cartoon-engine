@@ -147,7 +147,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('A'a'),
+            child: const Text("A'a"),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
