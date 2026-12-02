@@ -1,0 +1,69 @@
+MAFIX AI — PROJECT STATUS
+
+PROJECT
+
+Name: MAFIX AI
+Platform: Android (Flutter)
+Backend: MAFIX Cartoon Engine
+Backend URL:
+https://mafix-cartoon-engine.idrisatijjani41.workers.dev
+
+CURRENT APP FEATURES
+
+[✓] Flutter application structure
+[✓] Home screen
+[✓] Settings screen
+[✓] Secure Owner Key storage
+[✓] Cartoon prompt input
+[✓] Video duration selection
+[✓] Audio file selection
+[✓] Submit generation job
+[✓] Retrieve job status
+[✓] Display generation progress
+[✓] Display elapsed processing time
+[✓] Cancel generation job
+[✓] Retrieve generated media manifest
+[✓] Manual Facebook publishing URL input
+
+REMAINING WORK
+
+[ ] Confirm Android APK build succeeds
+[ ] Download generated clips to Android
+[ ] Join generated clips into one MP4
+[ ] Add complete video preview
+[ ] Add local job history
+[ ] Add retry support
+[ ] Implement audio upload and backend processing
+[ ] Complete Facebook publishing integration
+[ ] Configure Facebook Page credentials securely
+
+BACKEND NOTES
+
+The backend uses Cloudflare Workers and Durable Object SQLite.
+
+Generated clips are returned as temporary media URLs.
+
+The current backend does not provide permanent public video hosting.
+
+Facebook publishing requires a publicly accessible HTTPS MP4 URL.
+
+Audio selection in the current Flutter app is local only.
+It is not uploaded to the backend.
+
+BUILD
+
+Android APK build is handled by GitHub Actions.
+
+Workflow:
+.github/workflows/android-apk.yml
+
+SECURITY
+
+Never commit Owner Key, HF_TOKEN, FB_PAGE_TOKEN,
+or other private credentials to GitHub.
+
+PROJECT POLICY
+
+Use free services wherever possible.
+Do not enable paid subscriptions or automatic billing
+without explicit approval.
