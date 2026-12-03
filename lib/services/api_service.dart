@@ -20,6 +20,9 @@ class ApiService {
   static const String baseUrl =
       'https://mafix-cartoon-engine.idrisatijjani41.workers.dev';
 
+  static const String _smartBoyReferenceImageUrl =
+      'https://raw.githubusercontent.com/idrisatijjani41-png/mafix-cartoon-engine/main/assets/characters/smart_boy_reference.png';
+
   static const FlutterSecureStorage _storage =
       FlutterSecureStorage();
 
@@ -190,6 +193,7 @@ class ApiService {
         'prompt': text,
         'target_seconds': seconds,
         'style': 'cartoon',
+        'source_image': _smartBoyReferenceImageUrl,
       },
     );
 
