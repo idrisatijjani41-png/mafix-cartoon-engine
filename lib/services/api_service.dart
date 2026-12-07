@@ -1,6 +1,8 @@
+
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
@@ -28,8 +30,6 @@ class ApiService {
 
   static const Duration _timeout = Duration(seconds: 45);
 
-  // OWNER KEY
-
   Future<void> saveOwnerKey(String key) async {
     if (key.trim().isEmpty) {
       throw ApiException('Owner Key ba zai zama babu komai ba.', 400);
@@ -49,14 +49,7 @@ class ApiService {
     await _storage.delete(key: 'mafix_owner_key');
   }
 
-  // HTTP REQUEST
-
-  Future<http.Response> _request(
-    String method,
-    String path, {
-    Object? body,
-    Map<String, String>? query,
-  }) async {
+  Future<Map<String, String>> _headers() async {
     final key = await getOwnerKey();
 
     if (key == null || key.trim().isEmpty) {
@@ -66,14 +59,23 @@ class ApiService {
       );
     }
 
-    final uri = Uri.parse('$baseUrl$path').replace(
-      queryParameters: query,
-    );
-
-    final headers = <String, String>{
+    return {
       'x-mafix-key': key.trim(),
       'accept': 'application/json',
     };
+  }
+
+  Future<http.Response> _request(
+    String method,
+    String path, {
+    Object? body,
+    Map<String, String>? query,
+  }) async {
+    final headers = await _headers();
+
+    final uri = Uri.parse('$baseUrl$path').replace(
+      queryParameters: query,
+    );
 
     if (body != null) {
       headers['content-type'] = 'application/json';
@@ -88,25 +90,20 @@ class ApiService {
 
     try {
       final streamed = await request.send().timeout(_timeout);
-
-      return await http.Response.fromStream(streamed)
-          .timeout(_timeout);
+      return await http.Response.fromStream(streamed).timeout(_timeout);
     } on TimeoutException {
       throw ApiException(
         'Lokacin haɗin backend ya ƙare. Sake gwadawa.',
         408,
       );
-    } on ApiException {
-      rethrow;
-    } catch (_) {
+    } catch (e) {
+      if (e is ApiException) rethrow;
       throw ApiException(
         'An kasa haɗawa da MAFIX backend. Duba internet ɗinka.',
         0,
       );
     }
   }
-
-  // RESPONSE DECODER
 
   Map<String, dynamic> _json(http.Response response) {
     dynamic decoded;
@@ -164,7 +161,7 @@ class ApiService {
     return Map<String, dynamic>.from(value);
   }
 
-  // CREATE VIDEO JOB
+  // CREATE JOB WITHOUT AUDIO
 
   Future<MafixJob> createJob(
     String prompt,
@@ -198,19 +195,101 @@ class ApiService {
     );
 
     final data = _json(response);
-    final jobData = _extractJob(data, response.statusCode);
 
-    return MafixJob.fromJson(jobData);
+    return MafixJob.fromJson(
+      _extractJob(data, response.statusCode),
+    );
   }
 
-  // GET JOB HISTORY
+  // AUDIO JOB REQUEST
+  // This prepares multipart upload for the backend.
+  // The backend must support multipart before this can work.
+
+  Future<MafixJob> createJobWithAudio({
+    required String prompt,
+    required int seconds,
+    required PlatformFile audioFile,
+  }) async {
+    final text = prompt.trim();
+
+    if (text.length < 8 || text.length > 4000) {
+      throw ApiException(
+        'Prompt ya zama tsakanin haruffa 8 zuwa 4000.',
+        400,
+      );
+    }
+
+    if (seconds < 15 || seconds > 120) {
+      throw ApiException(
+        'Tsawon bidiyo dole ya kasance 15 zuwa 120 seconds.',
+        400,
+      );
+    }
+
+    if (audioFile.bytes == null && audioFile.path == null) {
+      throw ApiException(
+        'Ba a iya karanta audio file ɗin ba.',
+        400,
+      );
+    }
+
+    final headers = await _headers();
+
+    final uri = Uri.parse('$baseUrl/v1/jobs');
+
+    final request = http.MultipartRequest('POST', uri)
+      ..headers.addAll(headers)
+      ..fields['prompt'] = text
+      ..fields['target_seconds'] = seconds.toString()
+      ..fields['style'] = 'cartoon'
+      ..fields['source_image'] = _smartBoyReferenceImageUrl;
+
+    if (audioFile.bytes != null) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'audio',
+          audioFile.bytes!,
+          filename: audioFile.name,
+        ),
+      );
+    } else {
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'audio',
+          audioFile.path!,
+          filename: audioFile.name,
+        ),
+      );
+    }
+
+    try {
+      final streamed = await request.send().timeout(
+        const Duration(minutes: 3),
+      );
+
+      final response = await http.Response.fromStream(streamed);
+
+      final data = _json(response);
+
+      return MafixJob.fromJson(
+        _extractJob(data, response.statusCode),
+      );
+    } on TimeoutException {
+      throw ApiException(
+        'Lokacin aika audio ya ƙare.',
+        408,
+      );
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw ApiException(
+        'An kasa aika audio: $e',
+        0,
+      );
+    }
+  }
 
   Future<List<MafixJob>> getJobs() async {
-    final response = await _request(
-      'GET',
-      '/v1/jobs',
-    );
-
+    final response = await _request('GET', '/v1/jobs');
     final data = _json(response);
 
     dynamic items = data['jobs'] ?? data['items'];
@@ -223,9 +302,7 @@ class ApiService {
       items = items['jobs'] ?? items['items'];
     }
 
-    if (items is! List) {
-      return [];
-    }
+    if (items is! List) return [];
 
     return items
         .whereType<Map>()
@@ -236,8 +313,6 @@ class ApiService {
         )
         .toList();
   }
-
-  // GET ONE JOB
 
   Future<MafixJob> getJob(String id) async {
     final response = await _request(
@@ -251,8 +326,6 @@ class ApiService {
       _extractJob(data, response.statusCode),
     );
   }
-
-  // RETRY JOB
 
   Future<MafixJob> retryJob(String id) async {
     final response = await _request(
@@ -268,8 +341,6 @@ class ApiService {
     );
   }
 
-  // CANCEL JOB
-
   Future<void> cancel(String id) async {
     final response = await _request(
       'POST',
@@ -280,8 +351,6 @@ class ApiService {
     _json(response);
   }
 
-  // GET VIDEO MANIFEST
-
   Future<Map<String, dynamic>> getManifest(String id) async {
     final encodedId = Uri.encodeComponent(id);
 
@@ -290,7 +359,6 @@ class ApiService {
       '/v1/jobs/$encodedId/manifest',
     );
 
-    // Use the media route if the manifest route is unavailable.
     if (response.statusCode == 404 ||
         response.statusCode == 405) {
       response = await _request(
@@ -307,25 +375,17 @@ class ApiService {
       manifest = manifest['manifest'];
     }
 
-    if (manifest is! Map) {
-      // Some responses may return the manifest fields directly.
-      manifest = data;
-    }
+    if (manifest is! Map) manifest = data;
 
     return Map<String, dynamic>.from(manifest);
   }
-
-  // GET SUBTITLES
 
   Future<String> getSubtitles(
     String id, {
     String format = 'srt',
   }) async {
     if (!['srt', 'vtt'].contains(format)) {
-      throw ApiException(
-        'Subtitle format ba daidai ba.',
-        400,
-      );
+      throw ApiException('Subtitle format ba daidai ba.', 400);
     }
 
     final response = await _request(
@@ -342,42 +402,29 @@ class ApiService {
       );
     }
 
-    final contentType =
-        response.headers['content-type'] ?? '';
+    final contentType = response.headers['content-type'] ?? '';
 
     if (contentType.contains('application/json')) {
       final data = _json(response);
-
       final subtitles =
           data['subtitles'] ?? data['content'] ?? data['text'];
 
-      if (subtitles != null) {
-        return subtitles.toString();
-      }
+      if (subtitles != null) return subtitles.toString();
     }
 
     return response.body;
   }
 
-  // BACKEND STATUS
-
   Future<Map<String, dynamic>> status() async {
-    final response = await _request(
-      'GET',
-      '/v1/status',
-    );
-
+    final response = await _request('GET', '/v1/status');
     return _json(response);
   }
-
-  // FACEBOOK PUBLISH
 
   Future<Map<String, dynamic>> publish(
     String videoUrl,
     String message,
   ) async {
     final url = videoUrl.trim();
-
     final uri = Uri.tryParse(url);
 
     if (uri == null ||
