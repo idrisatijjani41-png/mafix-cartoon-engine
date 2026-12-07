@@ -1,12 +1,13 @@
+
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/mafix_job.dart';
 import '../services/api_service.dart';
 import 'settings_screen.dart';
-import '../widgets/character_reference_card.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -17,20 +18,17 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final ApiService api = ApiService();
-
   final TextEditingController prompt = TextEditingController();
-  final TextEditingController publishCaption =
-      TextEditingController(text: 'New cartoon from MAFIX AI!');
 
-  int seconds = 90;
+  PlatformFile? audioFile;
+  VideoPlayerController? player;
+
+  int seconds = 60;
 
   MafixJob? job;
   List<MafixJob> history = [];
 
   Map<String, dynamic>? manifest;
-  Map<String, dynamic>? backendStatus;
-
-  VideoPlayerController? player;
 
   Timer? pollingTimer;
   Timer? clockTimer;
@@ -44,6 +42,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool checkingBackend = false;
   bool polling = false;
 
+  bool backendOnline = false;
+
   String? error;
 
   @override
@@ -56,9 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
     clockTimer = Timer.periodic(
       const Duration(seconds: 1),
       (_) {
-        if (!mounted || startedAt == null || job == null) {
-          return;
-        }
+        if (!mounted || startedAt == null || job == null) return;
 
         if (job!.isActive) {
           setState(() {
@@ -75,14 +73,10 @@ class _HomeScreenState extends State<HomeScreen> {
     clockTimer?.cancel();
 
     prompt.dispose();
-    publishCaption.dispose();
-
     player?.dispose();
 
     super.dispose();
   }
-
-  // BACKEND CONNECTION
 
   Future<void> checkBackend() async {
     if (checkingBackend) return;
@@ -92,20 +86,18 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      final result = await api.status();
+      await api.status();
 
       if (!mounted) return;
 
       setState(() {
-        backendStatus = result;
-        error = null;
+        backendOnline = true;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
 
       setState(() {
-        backendStatus = null;
-        error = e.toString();
+        backendOnline = false;
       });
     } finally {
       if (mounted) {
@@ -115,8 +107,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
   }
-
-  // JOB HISTORY
 
   Future<void> loadHistory() async {
     if (loadingHistory) return;
@@ -148,14 +138,67 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // CREATE JOB
+  Future<void> pickAudio() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.audio,
+        allowMultiple: false,
+        withData: true,
+      );
+
+      if (result == null || result.files.isEmpty) return;
+
+      final selected = result.files.single;
+
+      const maxSize = 30 * 1024 * 1024;
+
+      if (selected.size > maxSize) {
+        _message('Audio ya yi girma. Matsakaicin girma 30 MB ne.');
+        return;
+      }
+
+      final extension = selected.extension?.toLowerCase() ?? '';
+
+      const allowed = [
+        'mp3',
+        'wav',
+        'm4a',
+        'aac',
+        'ogg',
+        'flac',
+        'opus',
+      ];
+
+      if (!allowed.contains(extension)) {
+        _message('Wannan audio format ba ya cikin waɗanda ake tallafawa.');
+        return;
+      }
+
+      setState(() {
+        audioFile = selected;
+        error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        error = 'Ba a iya zaɓar audio ba: $e';
+      });
+    }
+  }
+
+  void removeAudio() {
+    setState(() {
+      audioFile = null;
+    });
+  }
 
   Future<void> send() async {
     final text = prompt.text.trim();
 
     if (text.length < 8) {
       setState(() {
-        error = 'Prompt ya zama aƙalla haruffa 8.';
+        error = 'Ka rubuta prompt mai aƙalla haruffa 8.';
       });
       return;
     }
@@ -169,7 +212,17 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      final created = await api.createJob(text, seconds);
+      final MafixJob created;
+
+      if (audioFile != null) {
+        created = await api.createJobWithAudio(
+          prompt: text,
+          seconds: seconds,
+          audioFile: audioFile!,
+        );
+      } else {
+        created = await api.createJob(text, seconds);
+      }
 
       if (!mounted) return;
 
@@ -182,10 +235,9 @@ class _HomeScreenState extends State<HomeScreen> {
       prompt.clear();
 
       _startPolling();
-
       await loadHistory();
 
-      _message('An aika aikin zuwa MAFIX Cartoon Engine.');
+      _message('An aika aikin zuwa MAFIX AI.');
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -201,16 +253,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // JOB POLLING
-
   void _startPolling() {
     pollingTimer?.cancel();
 
     pollingTimer = Timer.periodic(
       const Duration(seconds: 8),
-      (_) async {
-        await refreshCurrentJob();
-      },
+      (_) => refreshCurrentJob(),
     );
   }
 
@@ -256,8 +304,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // OPEN A JOB FROM HISTORY
-
   Future<void> openJob(MafixJob selected) async {
     setState(() {
       job = selected;
@@ -279,8 +325,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
   }
-
-  // CANCEL JOB
 
   Future<void> cancelJob() async {
     final current = job;
@@ -323,8 +367,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // RETRY JOB
-
   Future<void> retryJob(MafixJob selected) async {
     if (busy) return;
 
@@ -346,7 +388,6 @@ class _HomeScreenState extends State<HomeScreen> {
       });
 
       _startPolling();
-
       await loadHistory();
 
       _message('An sake fara aikin.');
@@ -365,8 +406,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // MEDIA MANIFEST
-
   Future<void> loadManifest() async {
     final current = job;
 
@@ -377,26 +416,23 @@ class _HomeScreenState extends State<HomeScreen> {
       error = null;
     });
 
+    VideoPlayerController? newPlayer;
+
     try {
       final result = await api.getManifest(current.id);
 
       final clips = result['clips'] as List? ?? [];
 
-      VideoPlayerController? newPlayer;
+      if (clips.isNotEmpty && clips.first is Map) {
+        final first = clips.first as Map;
+        final url = first['url']?.toString();
 
-      if (clips.isNotEmpty) {
-        final first = clips.first;
+        if (url != null && url.startsWith('https://')) {
+          newPlayer = VideoPlayerController.networkUrl(
+            Uri.parse(url),
+          );
 
-        if (first is Map) {
-          final url = first['url']?.toString();
-
-          if (url != null && url.isNotEmpty) {
-            newPlayer = VideoPlayerController.networkUrl(
-              Uri.parse(url),
-            );
-
-            await newPlayer.initialize();
-          }
+          await newPlayer.initialize();
         }
       }
 
@@ -412,6 +448,8 @@ class _HomeScreenState extends State<HomeScreen> {
         player = newPlayer;
       });
     } catch (e) {
+      await newPlayer?.dispose();
+
       if (mounted) {
         setState(() {
           error = e.toString();
@@ -425,8 +463,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
   }
-
-  // SUBTITLES
 
   Future<void> showSubtitles() async {
     final current = job;
@@ -445,7 +481,7 @@ class _HomeScreenState extends State<HomeScreen> {
         context: context,
         builder: (context) {
           return AlertDialog(
-            title: const Text('Video Subtitles'),
+            title: const Text('Subtitles'),
             content: SizedBox(
               width: double.maxFinite,
               height: 350,
@@ -471,97 +507,16 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // FACEBOOK PUBLISH
-
-  Future<void> publish() async {
-    final url = await askPublicUrl();
-
-    if (url == null || url.trim().isEmpty) return;
-
-    setState(() {
-      busy = true;
-      error = null;
-    });
-
-    try {
-      final result = await api.publish(
-        url.trim(),
-        publishCaption.text.trim(),
-      );
-
-      if (!mounted) return;
-
-      _message(
-        'An aika wallafa! Facebook ID: '
-        '${result['facebook_video_id'] ?? 'Submitted'}',
-      );
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          error = e.toString();
-        });
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-        });
-      }
-    }
-  }
-
-  Future<String?> askPublicUrl() async {
-    final controller = TextEditingController();
-
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Public MP4 URL'),
-          content: TextField(
-            controller: controller,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              hintText: 'https://example.com/video.mp4',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(context, controller.text);
-              },
-              child: const Text('Continue'),
-            ),
-          ],
-        );
-      },
-    );
-
-    controller.dispose();
-
-    return result;
-  }
-
-  // HELPERS
-
   String formatDuration(Duration duration) {
-    final minutes = duration.inMinutes
-        .toString()
-        .padLeft(2, '0');
-
-    final seconds = (duration.inSeconds % 60)
-        .toString()
-        .padLeft(2, '0');
+    final minutes = duration.inMinutes.toString().padLeft(2, '0');
+    final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
 
     return '$minutes:$seconds';
   }
 
   void _message(String message) {
+    if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
@@ -571,60 +526,35 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (status) {
       case 'completed':
         return Colors.green;
-
       case 'completed_partial':
         return Colors.orange;
-
       case 'failed':
         return Colors.red;
-
       case 'cancelled':
         return Colors.grey;
-
       case 'paused':
         return Colors.deepOrange;
-
       case 'running':
         return Colors.blue;
-
       default:
         return Colors.blueGrey;
     }
   }
 
-  Widget errorBox(String message) {
-    return Container(
-      margin: const EdgeInsets.only(top: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.red.shade50,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        message,
-        style: TextStyle(color: Colors.red.shade900),
-      ),
-    );
-  }
-
-  // BACKEND STATUS CARD
-
   Widget backendCard() {
-    final online = backendStatus != null;
-
     return Card(
       child: ListTile(
         leading: Icon(
-          online ? Icons.cloud_done : Icons.cloud_off,
-          color: online ? Colors.green : Colors.red,
+          backendOnline ? Icons.cloud_done : Icons.cloud_off,
+          color: backendOnline ? Colors.green : Colors.red,
         ),
         title: const Text('MAFIX Cartoon Engine'),
         subtitle: Text(
           checkingBackend
               ? 'Checking connection...'
-              : online
-                  ? 'Backend connection successful'
-                  : 'Backend connection unavailable',
+              : backendOnline
+                  ? 'Backend connected'
+                  : 'Backend unavailable',
         ),
         trailing: IconButton(
           onPressed: checkingBackend ? null : checkBackend,
@@ -634,14 +564,86 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // JOB CARD
+  Widget audioCard() {
+    final selected = audioFile;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.audiotrack, color: Colors.deepPurple),
+                SizedBox(width: 8),
+                Text(
+                  'Your audio',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (selected == null) ...[
+              const Text(
+                'Zaɓi audio ɗin da kake son cartoon ya bi.',
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: busy ? null : pickAudio,
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('SELECT AUDIO'),
+                ),
+              ),
+            ] else ...[
+              Row(
+                children: [
+                  const Icon(Icons.audio_file, size: 32),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          selected.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          '${(selected.size / (1024 * 1024)).toStringAsFixed(2)} MB',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Remove audio',
+                    onPressed: busy ? null : removeAudio,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : pickAudio,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('CHANGE AUDIO'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget currentJobCard() {
     final current = job;
 
-    if (current == null) {
-      return const SizedBox.shrink();
-    }
+    if (current == null) return const SizedBox.shrink();
 
     final progress = (current.progress / 100).clamp(0.0, 1.0);
 
@@ -652,16 +654,13 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'CURRENT VIDEO JOB',
+              'YOUR VIDEO JOB',
               style: TextStyle(
-                fontSize: 13,
                 fontWeight: FontWeight.bold,
                 color: Colors.deepPurple,
               ),
             ),
-
             const SizedBox(height: 10),
-
             Text(
               current.title,
               style: const TextStyle(
@@ -669,9 +668,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 fontWeight: FontWeight.bold,
               ),
             ),
-
-            const SizedBox(height: 10),
-
+            const SizedBox(height: 8),
             Row(
               children: [
                 const Text('Status: '),
@@ -684,45 +681,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-
-            const SizedBox(height: 6),
-
+            const SizedBox(height: 10),
             Text('Stage: ${current.stage}'),
-
-            const SizedBox(height: 12),
-
+            const SizedBox(height: 10),
             LinearProgressIndicator(value: progress),
-
             const SizedBox(height: 8),
-
             Text(
-              '${current.progress.toStringAsFixed(1)}% '
+              '${current.progress.toStringAsFixed(1)}%  '
               '• Clips ${current.clipDone}/${current.clipTotal}',
             ),
-
             if (current.isActive) ...[
               const SizedBox(height: 8),
               Text('Processing time: ${formatDuration(elapsed)}'),
             ],
-
-            if (current.pauseReason != null) ...[
-              const SizedBox(height: 8),
+            if (current.pauseReason != null)
               Text(
                 current.pauseReason!,
                 style: const TextStyle(color: Colors.orange),
               ),
-            ],
-
-            if (current.error != null) ...[
-              const SizedBox(height: 8),
+            if (current.error != null)
               Text(
                 current.error!,
                 style: const TextStyle(color: Colors.red),
               ),
-            ],
-
             const SizedBox(height: 12),
-
             Wrap(
               spacing: 8,
               children: [
@@ -732,31 +714,23 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: const Icon(Icons.cancel),
                     label: const Text('Cancel'),
                   ),
-
                 if (!current.isActive &&
                     (current.status == 'failed' ||
                         current.status == 'paused'))
                   FilledButton.icon(
-                    onPressed: busy
-                        ? null
-                        : () => retryJob(current),
+                    onPressed: busy ? null : () => retryJob(current),
                     icon: const Icon(Icons.refresh),
                     label: const Text('Retry'),
                   ),
-
                 if (current.status == 'completed' ||
                     current.status == 'completed_partial')
                   OutlinedButton.icon(
-                    onPressed:
-                        loadingManifest ? null : loadManifest,
+                    onPressed: loadingManifest ? null : loadManifest,
                     icon: const Icon(Icons.video_library),
                     label: Text(
-                      loadingManifest
-                          ? 'Loading...'
-                          : 'Load video',
+                      loadingManifest ? 'Loading...' : 'Preview video',
                     ),
                   ),
-
                 if (current.status == 'completed' ||
                     current.status == 'completed_partial')
                   OutlinedButton.icon(
@@ -772,92 +746,25 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // JOB HISTORY
+  Widget videoReview() {
+    if (manifest == null) return const SizedBox.shrink();
 
-  Widget historySection() {
+    final clips = manifest!['clips'] as List? ?? [];
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'VIDEO JOB HISTORY',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                IconButton(
-                  onPressed: loadingHistory ? null : loadHistory,
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-
-            if (loadingHistory)
-              const LinearProgressIndicator(),
-
-            if (!loadingHistory && history.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(12),
-                child: Text('No video jobs found.'),
-              ),
-
-            ...history.map((item) {
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.movie,
-                  color: statusColor(item.status),
-                ),
-                title: Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${item.status} • '
-                  '${item.progress.toStringAsFixed(0)}%',
-                ),
-                trailing: const Icon(Icons.arrow_forward_ios),
-                onTap: () => openJob(item),
-              );
-            }),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // VIDEO REVIEW
-
-  Widget videoReview() {
-    if (manifest == null) {
-      return const SizedBox.shrink();
-    }
-
-    final clips = manifest!['clips'] as List? ?? [];
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
             const Text(
-              'VIDEO REVIEW',
+              'VIDEO PREVIEW',
               style: TextStyle(
-                fontSize: 20,
+                fontSize: 18,
                 fontWeight: FontWeight.bold,
               ),
             ),
-
             const SizedBox(height: 12),
-
             if (player != null && player!.value.isInitialized)
               AspectRatio(
                 aspectRatio: player!.value.aspectRatio,
@@ -883,43 +790,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ],
                 ),
-              ),
-
-            const SizedBox(height: 12),
-
-            Text('Generated clips: ${clips.length}'),
-
-            if (clips.isEmpty)
-              const Text('No clips available yet.'),
-
-            const SizedBox(height: 12),
-
-            TextField(
-              controller: publishCaption,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Facebook caption',
-                border: OutlineInputBorder(),
-              ),
-            ),
-
+              )
+            else
+              const Text('Babu clip da za a nuna a yanzu.'),
             const SizedBox(height: 10),
-
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: busy ? null : publish,
-                icon: const Icon(Icons.facebook),
-                label: const Text('PUBLISH TO FACEBOOK'),
-              ),
-            ),
-
+            Text('Generated clips: ${clips.length}'),
             const SizedBox(height: 8),
-
             const Text(
-              'Facebook publishing yana buƙatar cikakken MP4 '
-              'mai public HTTPS URL. Clips ba a haɗa su zuwa '
-              'bidiyo guda ɗaya ta wannan screen ba tukuna.',
+              'Wannan preview yana nuna clip na farko ne. '
+              'Haɗa clips zuwa MP4 guda ɗaya da sauke cikakken '
+              'bidiyo za a kammala a matakin backend.',
               style: TextStyle(fontSize: 12),
             ),
           ],
@@ -928,7 +808,59 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // MAIN SCREEN
+  Widget historySection() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'PREVIOUS PROJECTS',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                IconButton(
+                  onPressed: loadingHistory ? null : loadHistory,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+            if (loadingHistory) const LinearProgressIndicator(),
+            if (!loadingHistory && history.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text('No video projects yet.'),
+              ),
+            ...history.map(
+              (item) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.movie,
+                  color: statusColor(item.status),
+                ),
+                title: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${item.status} • ${item.progress.toStringAsFixed(0)}%',
+                ),
+                trailing: const Icon(Icons.arrow_forward_ios),
+                onTap: () => openJob(item),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -938,17 +870,15 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           IconButton(
             tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh),
             onPressed: () {
               checkBackend();
               loadHistory();
               refreshCurrentJob();
             },
+            icon: const Icon(Icons.refresh),
           ),
-
           IconButton(
             tooltip: 'Settings',
-            icon: const Icon(Icons.settings),
             onPressed: () {
               Navigator.push(
                 context,
@@ -960,53 +890,44 @@ class _HomeScreenState extends State<HomeScreen> {
                 loadHistory();
               });
             },
+            icon: const Icon(Icons.settings),
           ),
         ],
       ),
-
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
-            'Create your cartoon',
+            'Create 2D Cartoon',
             style: TextStyle(
               fontSize: 25,
               fontWeight: FontWeight.bold,
             ),
           ),
-
-          const SizedBox(height: 8),
-
+          const SizedBox(height: 6),
           const Text(
-            'Describe your cartoon story. '
-            'MAFIX AI will send your request to the video engine.',
+            'Add your story prompt and audio. '
+            'MAFIX will use them to create your cartoon.',
           ),
-
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 14),
           backendCard(),
-
-const SizedBox(height: 16),
-
-const CharacterReferenceCard(),
-
-const SizedBox(height: 16),
-
+          const SizedBox(height: 16),
           TextField(
             controller: prompt,
             minLines: 4,
             maxLines: 7,
             maxLength: 4000,
             decoration: const InputDecoration(
-              labelText: 'Video prompt',
+              labelText: 'Describe your cartoon',
               hintText:
-                  'Describe the story, characters, actions and setting...',
+                  'Describe the characters, story, actions and setting...',
               border: OutlineInputBorder(),
+              alignLabelWithHint: true,
             ),
           ),
-
           const SizedBox(height: 10),
-
+          audioCard(),
+          const SizedBox(height: 12),
           DropdownButtonFormField<int>(
             value: seconds,
             decoration: const InputDecoration(
@@ -1015,7 +936,7 @@ const SizedBox(height: 16),
             ),
             items: [30, 60, 90, 120]
                 .map(
-                  (value) => DropdownMenuItem(
+                  (value) => DropdownMenuItem<int>(
                     value: value,
                     child: Text('$value seconds'),
                   ),
@@ -1025,54 +946,47 @@ const SizedBox(height: 16),
                 ? null
                 : (value) {
                     setState(() {
-                      seconds = value ?? 90;
+                      seconds = value ?? 60;
                     });
                   },
           ),
-
-          const SizedBox(height: 12),
-
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Icon(Icons.info_outline, color: Colors.blue),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Audio upload is not yet supported by the '
-                      'current backend. Audio files are not sent.',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 14),
           SizedBox(
-            height: 52,
+            height: 54,
             child: FilledButton.icon(
               onPressed: busy ? null : send,
-              icon: const Icon(Icons.send),
+              icon: busy
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                      ),
+                    )
+                  : const Icon(Icons.movie_creation),
               label: Text(
-                busy ? 'Please wait...' : 'GENERATE VIDEO',
+                busy ? 'SENDING...' : 'GENERATE CARTOON',
               ),
             ),
           ),
-
-          if (error != null) errorBox(error!),
-
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                error!,
+                style: const TextStyle(color: Colors.red),
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
-
           currentJobCard(),
-
           videoReview(),
-
           historySection(),
-
           const SizedBox(height: 30),
         ],
       ),
