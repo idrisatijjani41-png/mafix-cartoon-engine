@@ -1,69 +1,101 @@
+
 MAFIX AI — PROJECT STATUS
 
 PROJECT
-
 Name: MAFIX AI
 Platform: Android (Flutter)
-Backend: MAFIX Cartoon Engine
-Backend URL:
+Purpose: Prompt + Audio to 2D Cartoon Video
+Backend:
 https://mafix-cartoon-engine.idrisatijjani41.workers.dev
 
-CURRENT APP FEATURES
+MAIN GOAL
+Create a 2D cartoon video from:
+1. A written story prompt.
+2. An optional uploaded audio file.
+3. AI-generated cartoon characters and scenes.
+4. Audio-matched character dialogue and lip-sync.
+5. One complete MP4 video for preview and download.
 
+FLUTTER APP
 [✓] Flutter application structure
 [✓] Home screen
 [✓] Settings screen
 [✓] Secure Owner Key storage
 [✓] Cartoon prompt input
 [✓] Video duration selection
-[✓] Audio file selection
-[✓] Submit generation job
+[✓] Audio file picker
+[✓] Audio file size and format validation
+[✓] Multipart audio upload client prepared
+[✓] Create generation job request
 [✓] Retrieve job status
 [✓] Display generation progress
 [✓] Display elapsed processing time
 [✓] Cancel generation job
 [✓] Retrieve generated media manifest
-[✓] Manual Facebook publishing URL input
+[✓] First generated clip preview
+[✓] Retrieve subtitles
+[✓] Retry failed jobs
+[✓] Display previous backend jobs
 
-REMAINING WORK
+NOT YET COMPLETED
+[ ] Confirm Android APK build succeeds after latest changes
+[ ] Confirm multipart audio upload works with backend
+[ ] Store and process original uploaded audio
+[ ] Identify and separate the two speaking voices
+[ ] Assign the correct voice to each character
+[ ] Keep the silent character from speaking
+[ ] Accurate character lip-sync
+[ ] Generate consistent 2D cartoon scenes
+[ ] Join all generated scenes into one MP4
+[ ] Complete MP4 preview
+[ ] Download final MP4 to Android
+[ ] Verify full audio/video synchronization
 
-[ ] Confirm Android APK build succeeds
-[ ] Download generated clips to Android
-[ ] Join generated clips into one MP4
-[ ] Add complete video preview
-[ ] Add local job history
-[ ] Add retry support
-[ ] Implement audio upload and backend processing
-[ ] Complete Facebook publishing integration
-[ ] Configure Facebook Page credentials securely
+VIDEO REQUIREMENTS
+- Input: Prompt and optional audio.
+- Style: 2D cartoon.
+- Main audio: Two speaking characters.
+- Additional characters may remain silent.
+- Mouth movement should follow the correct speaker.
+- Final output: One complete MP4 video.
 
-BACKEND NOTES
+BACKEND STATUS
+Backend uses Cloudflare Workers and Durable Object SQLite.
 
-The backend uses Cloudflare Workers and Durable Object SQLite.
+The current backend accepts JSON job creation.
+It does not yet support the new Flutter multipart audio request.
 
-Generated clips are returned as temporary media URLs.
+The current manifest may contain separate generated clips.
+A complete MP4 assembly and download endpoint are not yet confirmed.
 
-The current backend does not provide permanent public video hosting.
+IMPORTANT
+Do not claim audio upload, speaker separation, lip-sync,
+or complete MP4 generation is working until verified.
 
-Facebook publishing requires a publicly accessible HTTPS MP4 URL.
-
-Audio selection in the current Flutter app is local only.
-It is not uploaded to the backend.
-
-BUILD
-
-Android APK build is handled by GitHub Actions.
-
+GITHUB BUILD
 Workflow:
 .github/workflows/android-apk.yml
 
-SECURITY
+[ ] Final GitHub Actions build verification
 
-Never commit Owner Key, HF_TOKEN, FB_PAGE_TOKEN,
-or other private credentials to GitHub.
+SECURITY
+Never commit:
+- MAFIX Owner Key
+- HF_TOKEN
+- Facebook Page tokens
+- Other private credentials
 
 PROJECT POLICY
+- Prefer free services.
+- No paid subscriptions without explicit approval.
+- No automatic billing without explicit approval.
+- Preserve existing working app features.
+- Keep backend changes separate until Flutter work is complete.
 
-Use free services wherever possible.
-Do not enable paid subscriptions or automatic billing
-without explicit approval.
+CURRENT WORK ORDER
+1. Finish Flutter/GitHub files.
+2. Verify Android build.
+3. Inspect and update backend.
+4. Connect audio upload.
+5. Implement audio-driven cartoon production.
+6. Implement complete MP4 output and download.
