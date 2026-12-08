@@ -201,9 +201,9 @@ class ApiService {
     );
   }
 
-  // AUDIO JOB REQUEST
-  // This prepares multipart upload for the backend.
-  // The backend must support multipart before this can work.
+  // CREATE JOB WITH AUDIO
+  // Multipart: audio = uploaded file
+  // meta = JSON text containing job settings
 
   Future<MafixJob> createJobWithAudio({
     required String prompt,
@@ -237,12 +237,16 @@ class ApiService {
 
     final uri = Uri.parse('$baseUrl/v1/jobs');
 
+    final meta = {
+      'prompt': text,
+      'target_seconds': seconds,
+      'style': 'cartoon',
+      'source_image': _smartBoyReferenceImageUrl,
+    };
+
     final request = http.MultipartRequest('POST', uri)
       ..headers.addAll(headers)
-      ..fields['prompt'] = text
-      ..fields['target_seconds'] = seconds.toString()
-      ..fields['style'] = 'cartoon'
-      ..fields['source_image'] = _smartBoyReferenceImageUrl;
+      ..fields['meta'] = jsonEncode(meta);
 
     if (audioFile.bytes != null) {
       request.files.add(
