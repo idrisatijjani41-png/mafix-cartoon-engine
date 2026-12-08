@@ -1,3 +1,4 @@
+
 name: Build MAFIX Android APK
 
 on:
@@ -24,40 +25,46 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate Android platform files if missing
+      - name: Generate Android platform if missing
         run: |
-          if [ ! -d android ]; then
-            flutter create --platforms=android --project-name mafix_ai .
+          if [ ! -f android/app/build.gradle.kts ]; then
+            flutter create \
+              --platforms=android \
+              --project-name mafix_ai \
+              --org com.mafix .
           fi
 
-      - name: Ensure Android app compile SDK is 36
+      - name: Set Android SDK versions
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           path = Path("android/app/build.gradle.kts")
-
           if not path.exists():
-              raise SystemExit(f"Android Gradle file not found: {path}")
+              raise SystemExit("Android Gradle file missing.")
 
           text = path.read_text()
 
-          pattern = r'(?m)^(\s*)compileSdk\s*=\s*flutter\.compileSdkVersion\s*$'
-
-          updated, count = re.subn(
-              pattern,
+          text, sdk_count = re.subn(
+              r'(?m)^(\s*)compileSdk\s*=\s*.*$',
               r'\1compileSdk = 36',
               text,
               count=1
           )
 
-          if count != 1:
-              raise SystemExit("Could not locate the app compileSdk setting.")
+          text, min_count = re.subn(
+              r'(?m)^(\s*)minSdk\s*=\s*.*$',
+              r'\1minSdk = 23',
+              text,
+              count=1
+          )
 
-          path.write_text(updated)
+          if sdk_count != 1 or min_count != 1:
+              raise SystemExit("Could not set compileSdk/minSdk.")
 
-          print("App compileSdk set to 36.")
+          path.write_text(text)
+          print("compileSdk=36, minSdk=23")
           PY
 
       - name: Install dependencies
@@ -72,7 +79,7 @@ jobs:
           pub_cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
 
           if not pub_cache.exists():
-              raise SystemExit(f"Pub cache not found: {pub_cache}")
+              raise SystemExit("Pub cache not found.")
 
           changed = []
 
@@ -89,18 +96,18 @@ jobs:
                   gradle_file.write_text(updated)
                   changed.append(str(gradle_file))
 
-          if not changed:
-              raise SystemExit(
-                  "No Android plugin compileSdk declarations were found."
-              )
-
-          print(f"Updated {len(changed)} Android plugin Gradle files:")
-
-          for item in changed:
-              print(f" - {item}")
+          print(f"Updated {len(changed)} plugin Gradle files.")
           PY
 
-      - name: Ensure Android internet permission
+      - name: Install native renderer files if available
+        run: |
+          if [ -d native/android/com/mafix/mafix_ai ]; then
+            mkdir -p android/app/src/main/kotlin/com/mafix/mafix_ai
+            cp native/android/com/mafix/mafix_ai/*.kt \
+              android/app/src/main/kotlin/com/mafix/mafix_ai/
+          fi
+
+      - name: Ensure Android permissions
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -109,15 +116,19 @@ jobs:
           path = Path("android/app/src/main/AndroidManifest.xml")
           text = path.read_text()
 
-          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          permissions = [
+              '<uses-permission android:name="android.permission.INTERNET"/>',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>'
+          ]
 
-          if "android.permission.INTERNET" not in text:
-              text = re.sub(
-                  r'(<manifest\b[^>]*>)',
-                  r'\1\n    ' + permission,
-                  text,
-                  count=1
-              )
+          for permission in permissions:
+              if permission.split('"')[1] not in text:
+                  text = re.sub(
+                      r'(<manifest\b[^>]*>)',
+                      r'\1\n    ' + permission,
+                      text,
+                      count=1
+                  )
 
           path.write_text(text)
           PY
