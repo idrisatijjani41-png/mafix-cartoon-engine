@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../models/mafix_job.dart';
 import '../services/api_service.dart';
 import 'settings_screen.dart';
+import 'video_preview_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -41,7 +42,6 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-
     checkBackend();
 
     clockTimer = Timer.periodic(
@@ -187,10 +187,10 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         job = created;
         startedAt = DateTime.now();
+        audioFile = null;
       });
 
       promptController.clear();
-
       startPolling();
 
       showMessage('An karɓi aikin daga backend.');
@@ -280,7 +280,6 @@ class _HomeScreenState extends State<HomeScreen> {
       });
 
       pollingTimer?.cancel();
-
       showMessage('An soke aikin.');
     } catch (e) {
       if (mounted) {
@@ -295,6 +294,25 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     }
+  }
+
+  Future<void> openVideoPreview() async {
+    final current = job;
+    if (current == null) return;
+
+    final url = current.downloadUrl ?? current.videoUrl;
+
+    if (url == null || url.isEmpty) {
+      showMessage('Ba a samu MP4 URL ba tukuna.');
+      return;
+    }
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => VideoPreviewScreen(videoUrl: url),
+      ),
+    );
   }
 
   String formatDuration(Duration duration) {
@@ -496,10 +514,15 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
             if (current.hasFinalVideo) ...[
-              const SizedBox(height: 12),
-              const Text(
-                'Backend ya samar da video URL. '
-                'Download da preview za a haɗa a matakin renderer.',
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: FilledButton.icon(
+                  onPressed: openVideoPreview,
+                  icon: const Icon(Icons.play_circle_fill),
+                  label: const Text('PREVIEW & DOWNLOAD MP4'),
+                ),
               ),
             ],
           ],
