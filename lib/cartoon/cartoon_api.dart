@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -327,11 +326,47 @@ class CartoonApi {
     return _decode(response);
   }
 
-  /// Assigns speakers to characters.
+  /// Assigns each transcript segment to its generated character.
+  ///
+  /// [assignments] maps the Worker speaker IDs from the animation response to
+  /// character IDs. The Worker endpoint itself is segment-oriented and expects
+  /// {segment_id, speaker}, so expand that mapping against the job timeline.
   Future<Map<String, dynamic>> assignSpeakers({
     required String jobId,
     required List<Map<String, dynamic>> assignments,
   }) async {
+    final timeline = await getTimeline(jobId);
+    final segments = CartoonOutput.fromJson(timeline).segments;
+    if (segments.isEmpty) {
+      throw const FormatException(
+        'Worker bai dawo da transcript segments a /timeline ba.',
+      );
+    }
+
+    final characterBySpeaker = <String, String>{};
+    for (final assignment in assignments) {
+      final speakerId = assignment['speaker_id']?.toString() ?? '';
+      final characterId = assignment['character_id']?.toString() ?? '';
+      if (speakerId.isNotEmpty && characterId.isNotEmpty) {
+        characterBySpeaker[speakerId] = characterId;
+      }
+    }
+
+    final segmentAssignments = <Map<String, dynamic>>[];
+    for (final segment in segments) {
+      final characterId = characterBySpeaker[segment.speakerId];
+      if (segment.id.isEmpty || segment.speakerId.isEmpty || characterId == null) {
+        throw FormatException(
+          'Ba a iya danganta transcript segment ${segment.id} '
+          'da speaker ${segment.speakerId} zuwa character ba.',
+        );
+      }
+      segmentAssignments.add({
+        'segment_id': segment.id,
+        'speaker': characterId,
+      });
+    }
+
     final response = await _client
         .post(
           _jobUri(jobId, 'speakers'),
@@ -340,7 +375,7 @@ class CartoonApi {
             'content-type': 'application/json',
           },
           body: jsonEncode({
-            'assignments': assignments,
+            'assignments': segmentAssignments,
           }),
         )
         .timeout(const Duration(minutes: 2));
