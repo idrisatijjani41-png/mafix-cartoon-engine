@@ -20,6 +20,18 @@ class CartoonRenderScreen extends StatefulWidget {
 class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
   static const int _maxAudioBytes = 30 * 1024 * 1024;
+  static const List<String> _speakerTags = [
+    'speaker_1',
+    'speaker_2',
+    'speaker_3',
+    'speaker_4',
+  ];
+  static const List<String> _speakerLabels = [
+    'Husband',
+    'Wife',
+    'Speaker 3',
+    'Speaker 4',
+  ];
 
   final TextEditingController _promptController = TextEditingController();
 
@@ -167,28 +179,51 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         'animation',
       );
 
-      // /speakers accepts the Worker IDs already present in /animation. Do not
-      // infer speaker identities from the audio or from character names.
-      final assignments = animation.characters
-          .where((character) =>
-              character.characterId.isNotEmpty && character.speakerId.isNotEmpty)
-          .map((character) => <String, dynamic>{
-                'speaker_id': character.speakerId,
-                'character_id': character.characterId,
-              })
+      final timelineResponse = await api.getTimeline(jobId);
+      _requireMatchingJobId(
+        jobId,
+        _responseJobId(timelineResponse),
+        'timeline',
+      );
+      final segments = CartoonOutput.fromJson(timelineResponse).segments;
+      if (segments.isEmpty) {
+        throw Exception('Worker bai dawo da transcript segments a /timeline ba.');
+      }
+      final speakerIds = segments
+          .map((segment) => segment.speakerId)
+          .where((speakerId) => speakerId.isNotEmpty)
+          .toSet()
           .toList();
-      if (assignments.isNotEmpty) {
-        _updateStatus('Ana tabbatar da haɗin speaker da character...', 0.20);
-        final speakerResult = await api.assignSpeakers(
-          jobId: jobId,
-          assignments: assignments,
-        );
-        _requireMatchingJobId(
-          jobId,
-          _responseJobId(speakerResult),
-          'speakers',
+      if (speakerIds.length > _speakerTags.length) {
+        throw Exception(
+          'An samu speakers ${speakerIds.length}; a halin yanzu ana iya tag ɗin speakers huɗu kawai.',
         );
       }
+      if (speakerIds.length != segments.length &&
+          segments.any((segment) => segment.speakerId.isEmpty)) {
+        throw Exception('Akwai transcript segment ba tare da speaker ID ba.');
+      }
+
+      final speakerTags = await _chooseSpeakerTags(speakerIds);
+      if (speakerTags == null) {
+        throw Exception('An soke zaɓin speaker tags.');
+      }
+
+      // Keep the Worker timeline's exact segment IDs. The existing API helper
+      // expands these speaker-to-tag choices into {segment_id, speaker}; the
+      // Worker recognizes canonical speaker_1..speaker_4 values.
+      final assignments = speakerTags.entries
+          .map((entry) => <String, dynamic>{
+                'speaker_id': entry.key,
+                'character_id': entry.value,
+              })
+          .toList();
+      _updateStatus('Ana sanya speaker tags ga transcript...', 0.20);
+      final speakerResult = await api.assignSpeakers(
+        jobId: jobId,
+        assignments: assignments,
+      );
+      _requireMatchingJobId(jobId, _responseJobId(speakerResult), 'speakers');
 
       _updateStatus('Ana samar da still images...', 0.27);
       final stillsResponse = await api.generateStills(jobId);
@@ -277,9 +312,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         throw Exception('Ba a samu characters da za a iya render ba.');
       }
 
-      // The native renderer uses the original local audio, not a Worker URL.
-      // It derives the output duration from the full AAC track so the original
-      // audio is not shortened to the requested animation duration.
+      // Use the original local audio for the MP4; no generated speech replaces it.
       _updateStatus('Ana ƙirƙirar MP4 da original audio a Android...', 0.50);
       CartoonRenderer.setProgressListener((value) {
         if (!mounted) return;
@@ -322,6 +355,94 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         setState(() => _busy = false);
       }
     }
+  }
+
+  Future<Map<String, String>?> _chooseSpeakerTags(
+    List<String> speakerIds,
+  ) async {
+    final selections = <String, String>{};
+    for (var index = 0; index < speakerIds.length; index++) {
+      final speakerId = speakerIds[index];
+      final normalized = speakerId.toLowerCase();
+      final existingIndex = _speakerTags.indexOf(normalized);
+      selections[speakerId] = _speakerTags[
+        existingIndex >= 0 ? existingIndex : index
+      ];
+    }
+
+    String? validationError;
+    return showDialog<Map<String, String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Tag transcript speakers'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Choose a role for each Worker speaker. Each role can be used once.',
+                ),
+                const SizedBox(height: 12),
+                for (final speakerId in speakerIds)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: DropdownButtonFormField<String>(
+                      value: selections[speakerId],
+                      decoration: InputDecoration(
+                        labelText: 'Worker speaker: $speakerId',
+                        border: const OutlineInputBorder(),
+                      ),
+                      items: List.generate(
+                        _speakerTags.length,
+                        (index) => DropdownMenuItem(
+                          value: _speakerTags[index],
+                          child: Text(_speakerLabels[index]),
+                        ),
+                      ),
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setDialogState(() {
+                          selections[speakerId] = value;
+                          validationError = null;
+                        });
+                      },
+                    ),
+                  ),
+                if (validationError != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      validationError!,
+                      style: const TextStyle(color: Colors.red),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (selections.values.toSet().length != selections.length) {
+                  setDialogState(() {
+                    validationError = 'Select a different role for each speaker.';
+                  });
+                  return;
+                }
+                Navigator.of(dialogContext).pop(Map<String, String>.from(selections));
+              },
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   String? _responseJobId(Map<String, dynamic> response) {
@@ -405,6 +526,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     if (response.statusCode != 200 || response.bodyBytes.isEmpty) return '';
 
     final safeId = characterId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    // Worker still responses are PNG image data; keep the local extension true
+    // to the returned bytes rather than naming a PNG file as JPEG.
     final file = File('$directory/mafix_character_$safeId.png');
     await file.writeAsBytes(response.bodyBytes, flush: true);
     return file.path;
