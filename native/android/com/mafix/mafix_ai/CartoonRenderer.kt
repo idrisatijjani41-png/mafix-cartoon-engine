@@ -1,4 +1,3 @@
-
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
@@ -8,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -48,16 +48,30 @@ class CartoonRenderer(private val context: Context) {
 
         val audioPath = arguments["audioPath"]?.toString()
             ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException(
+                "Original AAC audio is required. AI voice is not available yet."
+            )
 
-        val duration = (arguments["durationSeconds"] as? Number)
-            ?.toDouble() ?: 30.0
+        val requestedDuration =
+            (arguments["durationSeconds"] as? Number)?.toDouble() ?: 60.0
 
-        require(duration in 1.0..120.0) {
+        require(requestedDuration in 1.0..120.0) {
             "Video duration must be between 1 and 120 seconds"
+        }
+
+        val audioDuration = getAudioDuration(audioPath)
+        val duration = min(requestedDuration, audioDuration)
+
+        require(duration >= 1.0) {
+            "Audio duration is too short"
         }
 
         val characters = arguments["characters"] as? List<*>
             ?: emptyList<Any>()
+
+        require(characters.isNotEmpty()) {
+            "At least one character is required"
+        }
 
         val output = File(
             context.cacheDir,
@@ -65,6 +79,10 @@ class CartoonRenderer(private val context: Context) {
         )
 
         val bitmaps = loadCharacters(characters)
+
+        require(bitmaps.isNotEmpty()) {
+            "No valid character images were found"
+        }
 
         try {
             encodeVideo(
@@ -86,6 +104,49 @@ class CartoonRenderer(private val context: Context) {
         }
 
         return output.absolutePath
+    }
+
+    private fun getAudioDuration(path: String): Double {
+        val file = File(path)
+
+        require(file.exists()) {
+            "Audio file does not exist"
+        }
+
+        val extractor = MediaExtractor()
+
+        try {
+            extractor.setDataSource(file.absolutePath)
+
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+                if (!mime.startsWith("audio/")) continue
+
+                require(mime == "audio/mp4a-latm") {
+                    "AAC audio is required. Detected: $mime"
+                }
+
+                val durationUs = if (
+                    format.containsKey(MediaFormat.KEY_DURATION)
+                ) {
+                    format.getLong(MediaFormat.KEY_DURATION)
+                } else {
+                    0L
+                }
+
+                require(durationUs > 0) {
+                    "Could not determine audio duration"
+                }
+
+                return durationUs / 1_000_000.0
+            }
+
+            throw IllegalArgumentException("No audio track was found")
+        } finally {
+            extractor.release()
+        }
     }
 
     private fun loadCharacters(
@@ -119,7 +180,7 @@ class CartoonRenderer(private val context: Context) {
 
     private fun encodeVideo(
         output: File,
-        audioPath: String?,
+        audioPath: String,
         duration: Double,
         characters: List<*>,
         bitmaps: Map<String, Bitmap>,
@@ -132,47 +193,34 @@ class CartoonRenderer(private val context: Context) {
         var muxerStarted = false
 
         try {
+            extractor.setDataSource(audioPath)
+
             var audioFormat: MediaFormat? = null
             var sourceAudioTrack = -1
 
-            if (audioPath != null) {
-                val audioFile = File(audioPath)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
 
-                require(audioFile.exists()) {
-                    "Audio file does not exist"
+                if (mime.startsWith("audio/")) {
+                    sourceAudioTrack = i
+                    audioFormat = format
+                    break
                 }
-
-                extractor.setDataSource(audioFile.absolutePath)
-
-                for (i in 0 until extractor.trackCount) {
-                    val format = extractor.getTrackFormat(i)
-                    val mime = format.getString(
-                        MediaFormat.KEY_MIME
-                    ) ?: continue
-
-                    if (mime.startsWith("audio/")) {
-                        sourceAudioTrack = i
-                        audioFormat = format
-                        break
-                    }
-                }
-
-                require(
-                    sourceAudioTrack >= 0 && audioFormat != null
-                ) {
-                    "No audio track was found in this file"
-                }
-
-                val audioMime =
-                    audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
-
-                require(audioMime == "audio/mp4a-latm") {
-                    "This renderer currently requires AAC audio. " +
-                        "Detected: $audioMime"
-                }
-
-                extractor.selectTrack(sourceAudioTrack)
             }
+
+            require(sourceAudioTrack >= 0 && audioFormat != null) {
+                "No audio track was found"
+            }
+
+            val audioMime =
+                audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
+
+            require(audioMime == "audio/mp4a-latm") {
+                "AAC audio is required. Detected: $audioMime"
+            }
+
+            extractor.selectTrack(sourceAudioTrack)
 
             val videoFormat = MediaFormat.createVideoFormat(
                 MIME,
@@ -204,11 +252,7 @@ class CartoonRenderer(private val context: Context) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
 
-            val audioTrack = if (audioFormat != null) {
-                muxer.addTrack(audioFormat)
-            } else {
-                -1
-            }
+            val audioTrack = muxer.addTrack(audioFormat)
 
             val bufferInfo = MediaCodec.BufferInfo()
             val frameCount = max(1, (duration * FPS).toInt())
@@ -275,7 +319,9 @@ class CartoonRenderer(private val context: Context) {
                             if (
                                 buffer != null &&
                                 bufferInfo.size > 0 &&
-                                muxerStarted
+                                muxerStarted &&
+                                bufferInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
                             ) {
                                 buffer.position(bufferInfo.offset)
                                 buffer.limit(
@@ -313,21 +359,18 @@ class CartoonRenderer(private val context: Context) {
                 "Video encoder did not produce an output format"
             }
 
-            if (audioTrack >= 0) {
-                copyAudio(
-                    extractor = extractor,
-                    muxer = muxer,
-                    audioTrack = audioTrack,
-                    durationUs = (duration * 1_000_000).toLong(),
-                    onProgress = onProgress
-                )
-            }
+            copyAudio(
+                extractor = extractor,
+                muxer = muxer,
+                audioTrack = audioTrack,
+                durationUs = (duration * 1_000_000).toLong(),
+                onProgress = onProgress
+            )
 
             muxer.stop()
             muxerStarted = false
 
             onProgress(1.0)
-
         } finally {
             try {
                 encoder?.stop()
@@ -402,7 +445,7 @@ class CartoonRenderer(private val context: Context) {
 
             if (!extractor.advance()) break
 
-            onProgress(0.85)
+            onProgress(0.90)
         }
     }
 
@@ -456,29 +499,12 @@ class CartoonRenderer(private val context: Context) {
                 canvas.drawBitmap(
                     bitmap,
                     null,
-                    android.graphics.RectF(
+                    RectF(
                         centerX - width / 2f,
                         baseY - height,
                         centerX + width / 2f,
                         baseY
                     ),
-                    paint
-                )
-            } else {
-                paint.color = Color.rgb(245, 190, 145)
-                canvas.drawCircle(
-                    centerX,
-                    baseY - 300f,
-                    90f,
-                    paint
-                )
-
-                paint.color = Color.rgb(45, 55, 75)
-                canvas.drawRect(
-                    centerX - 80f,
-                    baseY - 210f,
-                    centerX + 80f,
-                    baseY,
                     paint
                 )
             }
@@ -562,6 +588,7 @@ class CartoonRenderer(private val context: Context) {
 
     fun saveToDownloads(videoPath: String): String {
         val source = File(videoPath)
+
         require(source.exists()) {
             "MP4 file not found"
         }
@@ -577,6 +604,10 @@ class CartoonRenderer(private val context: Context) {
                     MediaStore.MediaColumns.RELATIVE_PATH,
                     Environment.DIRECTORY_DOWNLOADS
                 )
+                put(
+                    MediaStore.MediaColumns.IS_PENDING,
+                    1
+                )
             }
 
             val uri = context.contentResolver.insert(
@@ -586,14 +617,30 @@ class CartoonRenderer(private val context: Context) {
                 "Could not create Downloads entry"
             )
 
-            context.contentResolver.openOutputStream(uri).use { output ->
-                requireNotNull(output) {
-                    "Could not open Downloads file"
+            try {
+                context.contentResolver.openOutputStream(uri).use { output ->
+                    requireNotNull(output) {
+                        "Could not open Downloads file"
+                    }
+
+                    FileInputStream(source).use { input ->
+                        input.copyTo(output)
+                    }
                 }
 
-                FileInputStream(source).use { input ->
-                    input.copyTo(output)
+                val completedValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
+
+                context.contentResolver.update(
+                    uri,
+                    completedValues,
+                    null,
+                    null
+                )
+            } catch (error: Exception) {
+                context.contentResolver.delete(uri, null, null)
+                throw error
             }
 
             return uri.toString()
