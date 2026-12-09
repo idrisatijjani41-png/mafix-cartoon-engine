@@ -40,34 +40,21 @@ Map<String, dynamic> _map(dynamic value) {
   return <String, dynamic>{};
 }
 
-List<dynamic> _list(dynamic value) {
-  return value is List ? value : <dynamic>[];
-}
+List<dynamic> _list(dynamic value) => value is List ? value : <dynamic>[];
 
 /// Lip-sync point for one character.
 class MouthPoint {
   final double t;
   final String state;
 
-  const MouthPoint({
-    required this.t,
-    required this.state,
-  });
+  const MouthPoint({required this.t, required this.state});
 
-  factory MouthPoint.fromJson(Map<String, dynamic> json) {
-    return MouthPoint(
-      t: _double(json['t'] ?? json['time'] ?? json['timestamp']),
-      state: _string(
-        json['state'] ?? json['mouth'] ?? json['shape'],
-        'closed',
-      ).toLowerCase(),
-    );
-  }
+  factory MouthPoint.fromJson(Map<String, dynamic> json) => MouthPoint(
+        t: _double(json['t'] ?? json['time'] ?? json['timestamp']),
+        state: _string(json['state'] ?? json['mouth'] ?? json['shape'], 'closed').toLowerCase(),
+      );
 
-  Map<String, dynamic> toJson() => {
-        't': t,
-        'state': state,
-      };
+  Map<String, dynamic> toJson() => {'t': t, 'state': state};
 }
 
 /// One dialogue/audio segment.
@@ -91,21 +78,12 @@ class CartoonSegment {
   });
 
   factory CartoonSegment.fromJson(Map<String, dynamic> json) {
-    final start = _double(
-      json['start'] ?? json['start_seconds'] ?? json['start_time'],
-    );
-    final end = _double(
-      json['end'] ?? json['end_seconds'] ?? json['end_time'],
-    );
-
+    final start = _double(json['start'] ?? json['start_seconds'] ?? json['start_time']);
+    final end = _double(json['end'] ?? json['end_seconds'] ?? json['end_time']);
     return CartoonSegment(
       id: _string(json['id'] ?? json['segment_id']),
-      speakerId: _string(
-        json['speaker_id'] ?? json['speakerId'] ?? json['speaker'],
-      ),
-      speakerName: _string(
-        json['speaker_name'] ?? json['speakerName'] ?? json['speaker'],
-      ),
+      speakerId: _string(json['speaker_id'] ?? json['speakerId'] ?? json['speaker']),
+      speakerName: _string(json['speaker_name'] ?? json['speakerName'] ?? json['speaker']),
       text: _string(json['text'] ?? json['transcript'] ?? json['dialogue']),
       start: start,
       end: end < start ? start : end,
@@ -132,6 +110,7 @@ class CartoonCharacter {
   final String name;
   final String description;
   final String speakerId;
+  final String speakerRole;
   final String imageUrl;
   final String imagePath;
   final Map<String, dynamic> raw;
@@ -141,45 +120,33 @@ class CartoonCharacter {
     required this.name,
     this.description = '',
     this.speakerId = '',
+    this.speakerRole = '',
     this.imageUrl = '',
     this.imagePath = '',
     this.raw = const {},
   });
 
-  factory CartoonCharacter.fromJson(Map<String, dynamic> json) {
-    return CartoonCharacter(
-      id: _string(json['id'] ?? json['character_id']),
-      name: _string(json['name'] ?? json['character_name'], 'Character'),
-      description: _string(
-        json['description'] ?? json['visual_description'],
-      ),
-      speakerId: _string(
-        json['speaker_id'] ?? json['speakerId'],
-      ),
-      imageUrl: _string(
-        json['image_url'] ?? json['image'] ?? json['url'],
-      ),
-      imagePath: _string(
-        json['image_path'] ?? json['local_path'],
-      ),
-      raw: Map<String, dynamic>.from(json),
-    );
-  }
+  factory CartoonCharacter.fromJson(Map<String, dynamic> json) => CartoonCharacter(
+        id: _string(json['id'] ?? json['character_id']),
+        name: _string(json['name'] ?? json['character_name'], 'Character'),
+        description: _string(json['description'] ?? json['visual_description']),
+        speakerId: _string(json['speaker_id'] ?? json['speakerId']),
+        speakerRole: _string(json['speaker_role'] ?? json['speakerRole'] ?? json['role']),
+        imageUrl: _string(json['image_url'] ?? json['image'] ?? json['url']),
+        imagePath: _string(json['image_path'] ?? json['local_path']),
+        raw: Map<String, dynamic>.from(json),
+      );
 
-  CartoonCharacter copyWith({
-    String? imagePath,
-    String? imageUrl,
-  }) {
-    return CartoonCharacter(
-      id: id,
-      name: name,
-      description: description,
-      speakerId: speakerId,
-      imageUrl: imageUrl ?? this.imageUrl,
-      imagePath: imagePath ?? this.imagePath,
-      raw: raw,
-    );
-  }
+  CartoonCharacter copyWith({String? imagePath, String? imageUrl}) => CartoonCharacter(
+        id: id,
+        name: name,
+        description: description,
+        speakerId: speakerId,
+        speakerRole: speakerRole,
+        imageUrl: imageUrl ?? this.imageUrl,
+        imagePath: imagePath ?? this.imagePath,
+        raw: raw,
+      );
 
   Map<String, dynamic> toJson() => {
         ...raw,
@@ -187,6 +154,7 @@ class CartoonCharacter {
         'name': name,
         'description': description,
         'speaker_id': speakerId,
+        'speaker_role': speakerRole,
         'image_url': imageUrl,
         'image_path': imagePath,
       };
@@ -211,27 +179,14 @@ class CartoonOutput {
   });
 
   factory CartoonOutput.fromJson(Map<String, dynamic> json) {
-    final segmentItems = _list(
-      json['segments'] ?? json['dialogue_segments'],
-    );
-    final characterItems = _list(
-      json['characters'] ?? json['cast'],
-    );
-
+    final segmentItems = _list(json['segments'] ?? json['dialogue_segments']);
+    final characterItems = _list(json['characters'] ?? json['cast']);
     return CartoonOutput(
       jobId: _string(json['job_id'] ?? json['id']),
       status: _string(json['status']),
-      durationSeconds: _double(
-        json['duration_seconds'] ?? json['target_seconds'],
-      ),
-      segments: segmentItems
-          .whereType<Map>()
-          .map((item) => CartoonSegment.fromJson(_map(item)))
-          .toList(),
-      characters: characterItems
-          .whereType<Map>()
-          .map((item) => CartoonCharacter.fromJson(_map(item)))
-          .toList(),
+      durationSeconds: _double(json['duration_seconds'] ?? json['target_seconds']),
+      segments: segmentItems.whereType<Map>().map((item) => CartoonSegment.fromJson(_map(item))).toList(),
+      characters: characterItems.whereType<Map>().map((item) => CartoonCharacter.fromJson(_map(item))).toList(),
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -244,29 +199,14 @@ class SavedStill {
   final String localPath;
   final String imageUrl;
 
-  const SavedStill({
-    required this.characterId,
-    required this.characterName,
-    required this.localPath,
-    this.imageUrl = '',
-  });
+  const SavedStill({required this.characterId, required this.characterName, required this.localPath, this.imageUrl = ''});
 
-  factory SavedStill.fromJson(Map<String, dynamic> json) {
-    return SavedStill(
-      characterId: _string(
-        json['character_id'] ?? json['id'],
-      ),
-      characterName: _string(
-        json['character_name'] ?? json['name'],
-      ),
-      localPath: _string(
-        json['local_path'] ?? json['image_path'],
-      ),
-      imageUrl: _string(
-        json['image_url'] ?? json['url'],
-      ),
-    );
-  }
+  factory SavedStill.fromJson(Map<String, dynamic> json) => SavedStill(
+        characterId: _string(json['character_id'] ?? json['id']),
+        characterName: _string(json['character_name'] ?? json['name']),
+        localPath: _string(json['local_path'] ?? json['image_path']),
+        imageUrl: _string(json['image_url'] ?? json['url']),
+      );
 
   Map<String, dynamic> toJson() => {
         'character_id': characterId,
@@ -284,34 +224,16 @@ class StillsResult {
   final String message;
   final Map<String, dynamic> raw;
 
-  const StillsResult({
-    required this.ok,
-    this.stills = const [],
-    this.missingCharacterIds = const [],
-    this.message = '',
-    this.raw = const {},
-  });
+  const StillsResult({required this.ok, this.stills = const [], this.missingCharacterIds = const [], this.message = '', this.raw = const {}});
 
   factory StillsResult.fromJson(Map<String, dynamic> json) {
-    final stillItems = _list(
-      json['stills'] ?? json['images'] ?? json['results'],
-    );
-    final missingItems = _list(
-      json['missing'] ?? json['missing_character_ids'],
-    );
-
+    final stillItems = _list(json['stills'] ?? json['images'] ?? json['results']);
+    final missingItems = _list(json['missing'] ?? json['missing_character_ids']);
     return StillsResult(
       ok: _bool(json['ok'], true),
-      stills: stillItems
-          .whereType<Map>()
-          .map((item) => SavedStill.fromJson(_map(item)))
-          .toList(),
-      missingCharacterIds: missingItems
-          .map((item) => item.toString())
-          .toList(),
-      message: _string(
-        json['message'] ?? json['error'] ?? json['status'],
-      ),
+      stills: stillItems.whereType<Map>().map((item) => SavedStill.fromJson(_map(item))).toList(),
+      missingCharacterIds: missingItems.map((item) => item.toString()).toList(),
+      message: _string(json['message'] ?? json['error'] ?? json['status']),
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -321,6 +243,8 @@ class StillsResult {
 class AnimationCharacter {
   final String characterId;
   final String characterName;
+  final String speakerId;
+  final String speakerRole;
   final List<MouthPoint> mouthCurve;
   final Map<String, dynamic> tracks;
   final Map<String, dynamic> raw;
@@ -328,51 +252,36 @@ class AnimationCharacter {
   const AnimationCharacter({
     required this.characterId,
     required this.characterName,
+    this.speakerId = '',
+    this.speakerRole = '',
     this.mouthCurve = const [],
     this.tracks = const {},
     this.raw = const {},
   });
 
   factory AnimationCharacter.fromJson(Map<String, dynamic> json) {
-    final curveItems = _list(
-      json['mouth_curve'] ??
-          json['mouthCurve'] ??
-          json['mouth'],
-    );
-    final trackData = _map(json['tracks'] ?? json['animation']);
-
-    final points = curveItems
-        .whereType<Map>()
-        .map((item) => MouthPoint.fromJson(_map(item)))
-        .toList()
+    final curveItems = _list(json['mouth_curve'] ?? json['mouthCurve'] ?? json['mouth']);
+    final points = curveItems.whereType<Map>().map((item) => MouthPoint.fromJson(_map(item))).toList()
       ..sort((a, b) => a.t.compareTo(b.t));
-
     return AnimationCharacter(
-      characterId: _string(
-        json['character_id'] ?? json['id'],
-      ),
-      characterName: _string(
-        json['character_name'] ?? json['name'],
-      ),
+      characterId: _string(json['character_id'] ?? json['id']),
+      characterName: _string(json['character_name'] ?? json['name']),
+      speakerId: _string(json['speaker_id'] ?? json['speakerId']),
+      speakerRole: _string(json['speaker_role'] ?? json['speakerRole'] ?? json['role']),
       mouthCurve: points,
-      tracks: trackData,
+      tracks: _map(json['tracks'] ?? json['animation']),
       raw: Map<String, dynamic>.from(json),
     );
   }
 
   /// Returns the mouth state at a given time.
   String stateAt(double seconds) {
-    if (mouthCurve.isEmpty || seconds < mouthCurve.first.t) {
-      return 'closed';
-    }
-
+    if (mouthCurve.isEmpty || seconds < mouthCurve.first.t) return 'closed';
     MouthPoint selected = mouthCurve.first;
-
     for (final point in mouthCurve) {
       if (point.t > seconds) break;
       selected = point;
     }
-
     return selected.state;
   }
 
@@ -380,6 +289,8 @@ class AnimationCharacter {
         ...raw,
         'character_id': characterId,
         'character_name': characterName,
+        'speaker_id': speakerId,
+        'speaker_role': speakerRole,
         'mouth_curve': mouthCurve.map((point) => point.toJson()).toList(),
         'tracks': tracks,
       };
@@ -413,22 +324,17 @@ class AnimationManifest {
 
   factory AnimationManifest.fromJson(Map<String, dynamic> json) {
     final characterItems = _list(json['characters']);
-
+    final fps = _int(json['fps'], 24);
     return AnimationManifest(
       jobId: _string(json['job_id'] ?? json['id']),
-      durationSeconds: _double(
-        json['duration_seconds'] ?? json['duration'],
-      ),
-      fps: _int(json['fps'], 24) > 0 ? _int(json['fps'], 24) : 24,
+      durationSeconds: _double(json['duration_seconds'] ?? json['duration']),
+      fps: fps > 0 ? fps : 24,
       bodyAnimationMode: _string(json['body_animation_mode']),
       lipSyncMode: _string(json['lip_sync_mode']),
       diarizationMode: _string(json['diarization_mode']),
       audioMode: _string(json['audio_mode']),
       disclaimer: _string(json['disclaimer']),
-      characters: characterItems
-          .whereType<Map>()
-          .map((item) => AnimationCharacter.fromJson(_map(item)))
-          .toList(),
+      characters: characterItems.whereType<Map>().map((item) => AnimationCharacter.fromJson(_map(item))).toList(),
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -456,18 +362,12 @@ class RenderManifest {
 
   factory RenderManifest.fromJson(Map<String, dynamic> json) {
     final characterItems = _list(json['characters']);
-
     return RenderManifest(
       jobId: _string(json['job_id'] ?? json['id']),
       ready: _bool(json['ready']),
-      unassignedSegments: _list(
-        json['unassigned_segments'],
-      ),
+      unassignedSegments: _list(json['unassigned_segments']),
       output: _map(json['output']),
-      characters: characterItems
-          .whereType<Map>()
-          .map((item) => CartoonCharacter.fromJson(_map(item)))
-          .toList(),
+      characters: characterItems.whereType<Map>().map((item) => CartoonCharacter.fromJson(_map(item))).toList(),
       timeline: _map(json['timeline']),
       raw: Map<String, dynamic>.from(json),
     );
@@ -477,12 +377,6 @@ class RenderManifest {
 /// Utility for safely decoding a JSON response.
 Map<String, dynamic> decodeCartoonJson(String source) {
   final decoded = jsonDecode(source);
-
-  if (decoded is Map) {
-    return _map(decoded);
-  }
-
-  throw const FormatException(
-    'Expected a JSON object from MAFIX Worker.',
-  );
+  if (decoded is Map) return _map(decoded);
+  throw const FormatException('Expected a JSON object from MAFIX Worker.');
 }
