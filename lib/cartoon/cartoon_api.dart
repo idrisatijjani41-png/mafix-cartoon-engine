@@ -78,16 +78,20 @@ class CartoonApi {
     return _decode(response);
   }
 
-  /// Creates a cartoon job using audio and a prompt.
+  /// Creates a cartoon job.
   ///
-  /// Worker v13 expects multipart fields:
-  /// - audio: audio file
-  /// - meta: JSON text
+  /// Audio is optional:
+  /// - No audio: audio_mode = ai_voice
+  /// - Audio supplied: audio_mode = original
+  ///
+  /// Worker must support prompt-only jobs before that mode
+  /// can work in production.
   Future<Map<String, dynamic>> createJob({
-    required File audioFile,
+    File? audioFile,
     required String prompt,
     int targetSeconds = 60,
     String style = '2D cartoon',
+    String audioMode = 'ai_voice',
   }) async {
     final cleanPrompt = prompt.trim();
 
@@ -100,11 +104,29 @@ class CartoonApi {
     }
 
     if (targetSeconds < 15 || targetSeconds > 120) {
-      throw ArgumentError('Tsawon video ya zama 15 zuwa 120 seconds.');
+      throw ArgumentError(
+        'Tsawon video ya zama 15 zuwa 120 seconds.',
+      );
     }
 
-    if (!await audioFile.exists()) {
+    if (audioMode != 'ai_voice' && audioMode != 'original') {
+      throw ArgumentError('Audio mode bai dace ba.');
+    }
+
+    if (audioFile != null && !await audioFile.exists()) {
       throw ArgumentError('Ba a sami audio file ba.');
+    }
+
+    if (audioFile == null && audioMode == 'original') {
+      throw ArgumentError(
+        'Dole ne ka saka original audio.',
+      );
+    }
+
+    if (audioFile != null && audioMode != 'original') {
+      throw ArgumentError(
+        'Idan ka saka audio, dole a yi amfani da original audio.',
+      );
     }
 
     final request = http.MultipartRequest(
@@ -118,14 +140,17 @@ class CartoonApi {
       'prompt': cleanPrompt,
       'target_seconds': targetSeconds,
       'style': style,
+      'audio_mode': audioMode,
     });
 
-    request.files.add(
-      await http.MultipartFile.fromPath(
-        'audio',
-        audioFile.path,
-      ),
-    );
+    if (audioFile != null) {
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'audio',
+          audioFile.path,
+        ),
+      );
+    }
 
     final streamed = await _client.send(request).timeout(
           const Duration(minutes: 3),
@@ -142,7 +167,8 @@ class CartoonApi {
 
     if (data['ok'] == false) {
       throw CartoonApiException(
-        (data['error'] ?? 'Ba a iya ƙirƙirar aikin ba.').toString(),
+        (data['error'] ?? 'Ba a iya ƙirƙirar aikin ba.')
+            .toString(),
         response.statusCode,
       );
     }
@@ -189,8 +215,6 @@ class CartoonApi {
   }
 
   /// Requests character still images.
-  ///
-  /// Does not send the old v12 "have" field.
   Future<Map<String, dynamic>> generateStills(
     String jobId,
   ) async {
