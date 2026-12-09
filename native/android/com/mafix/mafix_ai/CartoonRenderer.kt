@@ -1,3 +1,4 @@
+
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
@@ -22,7 +23,6 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 class CartoonRenderer(private val context: Context) {
 
@@ -471,27 +471,80 @@ class CartoonRenderer(private val context: Context) {
                 )
             }
 
-            val mouthOpen = sin(seconds * 9.0) > 0.0
-            paint.color = Color.BLACK
+            val mouthOpen = isMouthOpen(data, seconds)
 
-            if (mouthOpen) {
-                canvas.drawOval(
-                    centerX - 13f,
-                    baseY - 320f,
-                    centerX + 13f,
-                    baseY - 295f,
-                    paint
-                )
-            } else {
-                paint.strokeWidth = 5f
-                canvas.drawLine(
-                    centerX - 12f,
-                    baseY - 305f,
-                    centerX + 12f,
-                    baseY - 305f,
-                    paint
-                )
+            if (mouthOpen != null) {
+                paint.color = Color.BLACK
+
+                if (mouthOpen) {
+                    canvas.drawOval(
+                        centerX - 13f,
+                        baseY - 320f,
+                        centerX + 13f,
+                        baseY - 295f,
+                        paint
+                    )
+                } else {
+                    paint.strokeWidth = 5f
+                    canvas.drawLine(
+                        centerX - 12f,
+                        baseY - 305f,
+                        centerX + 12f,
+                        baseY - 305f,
+                        paint
+                    )
+                }
             }
+        }
+    }
+
+    private fun isMouthOpen(
+        character: Map<*, *>,
+        seconds: Double
+    ): Boolean? {
+        val curve = (
+            character["mouthCurve"]
+                ?: character["mouth_curve"]
+                ?: character["mouth"]
+            ) as? List<*> ?: return null
+
+        val points = curve.mapNotNull { item ->
+            val point = item as? Map<*, *> ?: return@mapNotNull null
+
+            val timeValue = (
+                point["t"]
+                    ?: point["time"]
+                    ?: point["timestamp"]
+                )
+
+            val time = when (timeValue) {
+                is Number -> timeValue.toDouble()
+                is String -> timeValue.toDoubleOrNull()
+                else -> null
+            } ?: return@mapNotNull null
+
+            val state = (
+                point["state"]
+                    ?: point["mouth"]
+                    ?: point["shape"]
+                )?.toString() ?: return@mapNotNull null
+
+            Pair(time, state.lowercase().trim())
+        }.sortedBy { it.first }
+
+        val current = points.lastOrNull {
+            it.first <= seconds
+        } ?: points.firstOrNull() ?: return null
+
+        return when (current.second) {
+            "open", "wide", "talk", "talking",
+            "speaking", "ah", "aa", "oh", "o",
+            "e", "i", "mouth_open", "1" -> true
+
+            "closed", "close", "rest", "neutral",
+            "silent", "silence", "mouth_closed", "0" -> false
+
+            else -> null
         }
     }
 
