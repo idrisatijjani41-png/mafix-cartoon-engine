@@ -248,9 +248,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         });
       });
 
-      final duration = manifest.durationSeconds > 0
-          ? manifest.durationSeconds
-          : 60.0;
+      final duration = animation.durationSeconds > 0
+    ? animation.durationSeconds
+    : 60.0;
 
       final output = await CartoonRenderer.render(
         arguments: {
