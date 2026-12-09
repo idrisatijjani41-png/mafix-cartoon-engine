@@ -47,7 +47,7 @@ class CartoonRenderer(private val context: Context) {
         cancelled.set(false)
 
         val audioPath = arguments["audioPath"]?.toString()
-            ?: throw IllegalArgumentException("Audio path is missing")
+            ?.takeIf { it.isNotBlank() }
 
         val duration = (arguments["durationSeconds"] as? Number)
             ?.toDouble() ?: 30.0
@@ -67,7 +67,7 @@ class CartoonRenderer(private val context: Context) {
         val bitmaps = loadCharacters(characters)
 
         try {
-            encodeWithAudio(
+            encodeVideo(
                 output = output,
                 audioPath = audioPath,
                 duration = duration,
@@ -117,19 +117,14 @@ class CartoonRenderer(private val context: Context) {
         return result
     }
 
-    private fun encodeWithAudio(
+    private fun encodeVideo(
         output: File,
-        audioPath: String,
+        audioPath: String?,
         duration: Double,
         characters: List<*>,
         bitmaps: Map<String, Bitmap>,
         onProgress: (Double) -> Unit
     ) {
-        val audioFile = File(audioPath)
-        require(audioFile.exists()) {
-            "Audio file does not exist"
-        }
-
         val extractor = MediaExtractor()
         var encoder: MediaCodec? = null
         var surface: Surface? = null
@@ -137,36 +132,47 @@ class CartoonRenderer(private val context: Context) {
         var muxerStarted = false
 
         try {
-            extractor.setDataSource(audioFile.absolutePath)
-
-            var sourceAudioTrack = -1
             var audioFormat: MediaFormat? = null
+            var sourceAudioTrack = -1
 
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (audioPath != null) {
+                val audioFile = File(audioPath)
 
-                if (mime.startsWith("audio/")) {
-                    sourceAudioTrack = i
-                    audioFormat = format
-                    break
+                require(audioFile.exists()) {
+                    "Audio file does not exist"
                 }
+
+                extractor.setDataSource(audioFile.absolutePath)
+
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(
+                        MediaFormat.KEY_MIME
+                    ) ?: continue
+
+                    if (mime.startsWith("audio/")) {
+                        sourceAudioTrack = i
+                        audioFormat = format
+                        break
+                    }
+                }
+
+                require(
+                    sourceAudioTrack >= 0 && audioFormat != null
+                ) {
+                    "No audio track was found in this file"
+                }
+
+                val audioMime =
+                    audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
+
+                require(audioMime == "audio/mp4a-latm") {
+                    "This renderer currently requires AAC audio. " +
+                        "Detected: $audioMime"
+                }
+
+                extractor.selectTrack(sourceAudioTrack)
             }
-
-            require(sourceAudioTrack >= 0 && audioFormat != null) {
-                "No audio track was found in this file"
-            }
-
-            val audioMime =
-                audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
-
-            require(audioMime == "audio/mp4a-latm") {
-                "This renderer currently requires AAC audio. " +
-                    "Convert the uploaded audio to AAC before rendering. " +
-                    "Detected: $audioMime"
-            }
-
-            extractor.selectTrack(sourceAudioTrack)
 
             val videoFormat = MediaFormat.createVideoFormat(
                 MIME,
@@ -198,7 +204,11 @@ class CartoonRenderer(private val context: Context) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
 
-            val audioTrack = muxer.addTrack(audioFormat)
+            val audioTrack = if (audioFormat != null) {
+                muxer.addTrack(audioFormat)
+            } else {
+                -1
+            }
 
             val bufferInfo = MediaCodec.BufferInfo()
             val frameCount = max(1, (duration * FPS).toInt())
@@ -303,13 +313,15 @@ class CartoonRenderer(private val context: Context) {
                 "Video encoder did not produce an output format"
             }
 
-            copyAudio(
-                extractor = extractor,
-                muxer = muxer,
-                audioTrack = audioTrack,
-                durationUs = (duration * 1_000_000).toLong(),
-                onProgress = onProgress
-            )
+            if (audioTrack >= 0) {
+                copyAudio(
+                    extractor = extractor,
+                    muxer = muxer,
+                    audioTrack = audioTrack,
+                    durationUs = (duration * 1_000_000).toLong(),
+                    onProgress = onProgress
+                )
+            }
 
             muxer.stop()
             muxerStarted = false
