@@ -7,26 +7,24 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'cartoon_api.dart';
+import 'cartoon_models.dart';
 import 'cartoon_renderer.dart';
 
 class CartoonRenderScreen extends StatefulWidget {
   const CartoonRenderScreen({super.key});
 
   @override
-  State<CartoonRenderScreen> createState() =>
-      _CartoonRenderScreenState();
+  State<CartoonRenderScreen> createState() => _CartoonRenderScreenState();
 }
 
 class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
-  static const FlutterSecureStorage _storage =
-      FlutterSecureStorage();
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  static const int _maxAudioBytes = 30 * 1024 * 1024;
 
-  final TextEditingController _promptController =
-      TextEditingController();
+  final TextEditingController _promptController = TextEditingController();
 
   PlatformFile? _audioFile;
   CartoonApi? _api;
-
   bool _busy = false;
   double _progress = 0;
   String _status = 'Ready';
@@ -51,29 +49,22 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         allowMultiple: false,
         withData: false,
       );
-
-      if (!mounted || result == null || result.files.isEmpty) {
-        return;
-      }
+      if (!mounted || result == null || result.files.isEmpty) return;
 
       final file = result.files.single;
-      final extension = file.extension?.toLowerCase() ?? '';
-
-      if (extension != 'aac') {
-        _showError(
-          'A yanzu renderer yana karɓar AAC audio kawai. '
-          'M4A ba a tabbatar yana aiki ba.',
-        );
+      final extension = (file.extension ?? '').toLowerCase();
+      // .m4a is accepted as a container; the native renderer still verifies
+      // that its audio track is AAC (audio/mp4a-latm).
+      if (extension != 'aac' && extension != 'm4a') {
+        _showError('A saka AAC audio (.aac ko .m4a) kawai.');
         return;
       }
-
-      if (file.path == null) {
+      if (file.path == null || file.path!.trim().isEmpty) {
         _showError('Ba a iya karanta audio file ɗin ba.');
         return;
       }
-
-      if (file.size > 30 * 1024 * 1024) {
-        _showError('Audio ya wuce 30 MB.');
+      if (file.size <= 0 || file.size > _maxAudioBytes) {
+        _showError('Audio dole ya kasance tsakanin 1 byte da 30 MB.');
         return;
       }
 
@@ -81,14 +72,13 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         _audioFile = file;
         _error = null;
       });
-    } catch (e) {
-      _showError('An kasa zaɓar audio: $e');
+    } catch (error) {
+      _showError('An kasa zaɓar audio: $error');
     }
   }
 
   void _removeAudio() {
     if (_busy) return;
-
     setState(() {
       _audioFile = null;
       _error = null;
@@ -97,13 +87,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
   Future<CartoonApi> _createApi() async {
     final key = await _storage.read(key: 'mafix_owner_key');
-
     if (key == null || key.trim().isEmpty) {
-      throw Exception(
-        'Da farko saka MAFIX Owner Key a Settings.',
-      );
+      throw Exception('Da farko saka MAFIX Owner Key a Settings.');
     }
-
     return CartoonApi(ownerKey: key.trim());
   }
 
@@ -112,29 +98,23 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
     final prompt = _promptController.text.trim();
     final selectedAudio = _audioFile;
-
     if (prompt.length < 8) {
       _showError('Rubuta prompt mai aƙalla haruffa 8.');
       return;
     }
-
-    if (selectedAudio == null) {
-      _showError(
-        'AI voice bai samu aiwatarwa a backend ba tukuna. '
-        'Saka AAC audio domin kada a ƙirƙiri MP4 mara sauti.',
-      );
+    if (prompt.length > 4000) {
+      _showError('Prompt ya wuce haruffa 4000.');
       return;
     }
-
-    if (selectedAudio.path == null) {
-      _showError('Ba a iya karanta hanyar audio file ɗin ba.');
+    if (selectedAudio == null || selectedAudio.path == null) {
+      _showError('Saka original AAC audio kafin ƙirƙirar cartoon.');
       return;
     }
 
     setState(() {
       _busy = true;
       _progress = 0;
-      _status = 'Ana haɗawa da backend...';
+      _status = 'Ana shirya original audio...';
       _error = null;
       _videoPath = null;
       _savedPath = null;
@@ -142,167 +122,180 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     });
 
     CartoonApi? api;
-
+    String? stagedAudioPath;
     try {
       api = await _createApi();
-
       if (!mounted) {
         api.close();
         return;
       }
-
       _api = api;
 
-      final audio = File(selectedAudio.path!);
-
-      if (!await audio.exists()) {
-        throw Exception('Audio file ɗin bai wanzu ba.');
+      final selectedFile = File(selectedAudio.path!);
+      if (!await selectedFile.exists() || await selectedFile.length() <= 0) {
+        throw Exception('Audio file ɗin bai wanzu ba ko babu komai.');
       }
 
-      _updateStatus(
-        'Ana aika prompt da original audio...',
-        0.05,
+      // Copy the picked document into app-owned cache. This gives Android's
+      // MediaExtractor a stable filesystem path and keeps the original bytes.
+      final tempDirectory = await getTemporaryDirectory();
+      final extension = (selectedAudio.extension ?? 'aac').toLowerCase();
+      final stagedAudio = File(
+        '${tempDirectory.path}/mafix_original_${DateTime.now().microsecondsSinceEpoch}.$extension',
       );
+      await selectedFile.copy(stagedAudio.path);
+      stagedAudioPath = stagedAudio.path;
 
+      _updateStatus('Ana aika prompt da original audio zuwa Worker...', 0.04);
       final created = await api.createJob(
-        audioFile: audio,
+        audioFile: stagedAudio,
         prompt: prompt,
         targetSeconds: 60,
         style: '2D cartoon',
         audioMode: 'original',
       );
-
       final jobId = api.extractJobId(created);
 
-      _updateStatus(
-        'An karɓi aikin. Ana samar da characters...',
-        0.10,
-      );
-
+      _updateStatus('Ana karɓar animation da speaker IDs...', 0.14);
       final animation = await api.getAnimation(jobId);
-
+      _requireMatchingJobId(jobId, animation.jobId, 'animation');
       if (animation.characters.isEmpty) {
-        throw Exception(
-          'Worker bai dawo da character animation data ba.',
+        throw Exception('Worker bai dawo da character animation data ba.');
+      }
+      _requireUniqueCharacterIds(
+        animation.characters.map((item) => item.characterId),
+        'animation',
+      );
+
+      // /speakers accepts the Worker IDs already present in /animation. Do not
+      // infer speaker identities from the audio or from character names.
+      final assignments = animation.characters
+          .where((character) =>
+              character.characterId.isNotEmpty && character.speakerId.isNotEmpty)
+          .map((character) => <String, dynamic>{
+                'speaker_id': character.speakerId,
+                'character_id': character.characterId,
+              })
+          .toList();
+      if (assignments.isNotEmpty) {
+        _updateStatus('Ana tabbatar da haɗin speaker da character...', 0.20);
+        final speakerResult = await api.assignSpeakers(
+          jobId: jobId,
+          assignments: assignments,
+        );
+        _requireMatchingJobId(
+          jobId,
+          _responseJobId(speakerResult),
+          'speakers',
         );
       }
 
-      _updateStatus(
-        'Ana samar da hotunan characters...',
-        0.25,
+      _updateStatus('Ana samar da still images...', 0.27);
+      final stillsResponse = await api.generateStills(jobId);
+      _requireMatchingJobId(
+        jobId,
+        _responseJobId(stillsResponse),
+        'stills',
       );
 
-      final stills = await api.generateStills(jobId);
-
-      _updateStatus(
-        'Ana karɓar render manifest...',
-        0.45,
-      );
-
+      _updateStatus('Ana karɓar render manifest...', 0.42);
       final manifest = await api.getRenderManifest(jobId);
-
-      if (manifest.characters.isEmpty) {
+      _requireMatchingJobId(jobId, manifest.jobId, 'render-manifest');
+      if (!manifest.ready) {
         throw Exception(
-          'Ba a samu characters a render manifest ba.',
+          'Render manifest bai nuna ready=true ba. Worker bai gama shirya aikin ba.',
         );
       }
+      if (manifest.characters.isEmpty) {
+        throw Exception('Ba a samu characters a render manifest ba.');
+      }
+      _requireUniqueCharacterIds(
+        manifest.characters.map((item) => item.id),
+        'render-manifest',
+      );
 
-      final directory = await getTemporaryDirectory();
+      final stills = StillsResult.fromJson(stillsResponse);
       final renderCharacters = <Map<String, dynamic>>[];
-
       for (final character in manifest.characters) {
-        String imagePath = character.imagePath;
+        if (character.id.isEmpty) {
+          throw Exception('Render manifest ya ƙunshi character mara ID.');
+        }
 
-        if (imagePath.isEmpty && character.imageUrl.isNotEmpty) {
-          imagePath = await _downloadImage(
-            character.imageUrl,
-            directory.path,
-            character.id,
+        final animationCharacter = _findAnimationCharacter(
+          animation.characters,
+          character.id,
+        );
+        final speakerId = character.speakerId.isNotEmpty
+            ? character.speakerId
+            : (animationCharacter?.speakerId ?? '');
+        if (character.speakerId.isNotEmpty &&
+            animationCharacter != null &&
+            animationCharacter.speakerId.isNotEmpty &&
+            character.speakerId != animationCharacter.speakerId) {
+          throw Exception(
+            'speaker_id bai dace ba ga character ${character.id} tsakanin /animation da /render-manifest.',
           );
         }
 
+        final speakerRole = character.speakerRole.isNotEmpty
+            ? character.speakerRole
+            : (animationCharacter?.speakerRole ?? '');
+        if (character.speakerRole.isNotEmpty &&
+            animationCharacter != null &&
+            animationCharacter.speakerRole.isNotEmpty &&
+            character.speakerRole != animationCharacter.speakerRole) {
+          throw Exception(
+            'speaker_role bai dace ba ga character ${character.id} tsakanin /animation da /render-manifest.',
+          );
+        }
+
+        final still = _findStill(stills.stills, character.id);
+        final imagePath = await _resolveImagePath(
+          character: character,
+          still: still,
+          directory: tempDirectory.path,
+        );
         if (imagePath.isEmpty) {
-          imagePath = _findStillPath(
-            stills,
-            character.id,
+          throw Exception(
+            'Ba a samu still image mai inganci ga character ${character.id} ba.',
           );
         }
-
-        if (imagePath.isEmpty) {
-          final stillUrl = _findStillUrl(
-            stills,
-            character.id,
-          );
-
-          if (stillUrl.isNotEmpty) {
-            imagePath = await _downloadImage(
-              stillUrl,
-              directory.path,
-              character.id,
-            );
-          }
-        }
-
-        if (imagePath.isEmpty ||
-            !await File(imagePath).exists()) {
-          continue;
-        }
-
-        final matchingAnimation = animation.characters
-            .where(
-              (item) => item.characterId == character.id,
-            )
-            .toList();
-
-        final mouthCurve = matchingAnimation.isEmpty
-            ? <Map<String, dynamic>>[]
-            : matchingAnimation.first.mouthCurve
-                .map((point) => point.toJson())
-                .toList();
 
         renderCharacters.add({
           'characterId': character.id,
+          'speakerId': speakerId,
+          if (speakerRole.isNotEmpty) 'speakerRole': speakerRole,
           'imagePath': imagePath,
-          'mouthCurve': mouthCurve,
+          'mouthCurve': animationCharacter?.mouthCurve
+                  .map((point) => point.toJson())
+                  .toList() ??
+              <Map<String, dynamic>>[],
         });
       }
 
       if (renderCharacters.isEmpty) {
-        throw Exception(
-          'Ba a samu hotunan characters da za a iya amfani da su ba.',
-        );
+        throw Exception('Ba a samu characters da za a iya render ba.');
       }
 
-      _updateStatus(
-        'Ana ƙirƙirar MP4 a wayarka...',
-        0.50,
-      );
-
+      // The native renderer uses the original local audio, not a Worker URL.
+      // It derives the output duration from the full AAC track so the original
+      // audio is not shortened to the requested animation duration.
+      _updateStatus('Ana ƙirƙirar MP4 da original audio a Android...', 0.50);
       CartoonRenderer.setProgressListener((value) {
         if (!mounted) return;
-
         setState(() {
           _progress = 0.50 + (value * 0.50);
         });
       });
-
-      final duration = animation.durationSeconds > 0
-          ? animation.durationSeconds
-          : 60.0;
-
-      final output = await CartoonRenderer.render(
-        arguments: {
-          'audioPath': audio.path,
-          'audioMode': 'original',
-          'durationSeconds': duration,
-          'characters': renderCharacters,
-        },
-      );
-
-      if (!await File(output).exists()) {
-        throw Exception('Ba a sami MP4 file bayan render ba.');
+      final output = await CartoonRenderer.render(arguments: {
+        'audioPath': stagedAudio.path,
+        'audioMode': 'original',
+        'durationSeconds': animation.durationSeconds,
+        'characters': renderCharacters,
+      });
+      if (!await File(output).exists() || await File(output).length() <= 0) {
+        throw Exception('Ba a sami MP4 mai inganci bayan render ba.');
       }
-
       if (!mounted) return;
 
       setState(() {
@@ -311,120 +304,91 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         _progress = 1;
         _status = 'An kammala ƙirƙirar MP4.';
       });
-
       _showMessage('An ƙirƙiri MP4 a wayarka.');
-    } catch (e) {
-      _showError(e.toString());
+    } catch (error) {
+      _showError(error.toString());
     } finally {
       CartoonRenderer.setProgressListener(null);
-
       api?.close();
-
-      if (identical(_api, api)) {
-        _api = null;
+      if (identical(_api, api)) _api = null;
+      if (stagedAudioPath != null) {
+        try {
+          await File(stagedAudioPath).delete();
+        } catch (_) {
+          // Cache cleanup is best effort; never hide the render result/error.
+        }
       }
-
       if (mounted) {
-        setState(() {
-          _busy = false;
-        });
+        setState(() => _busy = false);
       }
     }
   }
 
-  void _updateStatus(String status, double progress) {
-    if (!mounted) return;
-
-    setState(() {
-      _status = status;
-      _progress = progress.clamp(0.0, 1.0);
-    });
+  String? _responseJobId(Map<String, dynamic> response) {
+    final value = response['job_id'] ?? response['jobId'];
+    return value?.toString();
   }
 
-  String _findStillPath(
-    Map<String, dynamic> response,
+  void _requireMatchingJobId(String expected, String? actual, String endpoint) {
+    if (actual != null && actual.isNotEmpty && actual != expected) {
+      throw Exception(
+        'job_id bai dace ba a /$endpoint: ana sa ran $expected amma aka samu $actual.',
+      );
+    }
+  }
+
+  void _requireUniqueCharacterIds(Iterable<String> ids, String endpoint) {
+    final values = ids.toList();
+    if (values.any((id) => id.isEmpty)) {
+      throw Exception('/$endpoint ya ƙunshi character mara ID.');
+    }
+    if (values.toSet().length != values.length) {
+      throw Exception('/$endpoint ya ƙunshi character_id da aka maimaita.');
+    }
+  }
+
+  AnimationCharacter? _findAnimationCharacter(
+    List<AnimationCharacter> characters,
     String characterId,
   ) {
-    final items = _findCharacterItems(response);
-
-    for (final item in items) {
-      final id = (item['character_id'] ??
-              item['characterId'] ??
-              item['id'])
-          ?.toString();
-
-      if (id != characterId) continue;
-
-      final path = (item['local_path'] ??
-              item['image_path'] ??
-              item['path'])
-          ?.toString();
-
-      if (path != null && path.isNotEmpty) return path;
+    for (final character in characters) {
+      if (character.characterId == characterId) return character;
     }
-
-    return '';
+    return null;
   }
 
-  String _findStillUrl(
-    Map<String, dynamic> response,
-    String characterId,
-  ) {
-    final items = _findCharacterItems(response);
-
-    for (final item in items) {
-      final id = (item['character_id'] ??
-              item['characterId'] ??
-              item['id'])
-          ?.toString();
-
-      if (id != characterId) continue;
-
-      final url = (item['image_url'] ??
-              item['url'] ??
-              item['image'])
-          ?.toString();
-
-      if (url != null && url.startsWith('http')) return url;
+  SavedStill? _findStill(List<SavedStill> stills, String characterId) {
+    for (final still in stills) {
+      if (still.characterId == characterId) return still;
     }
-
-    return '';
+    return null;
   }
 
-  List<Map<String, dynamic>> _findCharacterItems(
-    Map<String, dynamic> source,
-  ) {
-    final found = <Map<String, dynamic>>[];
-
-    void visit(dynamic value) {
-      if (value is Map) {
-        final map = Map<String, dynamic>.from(value);
-
-        final hasId = map.containsKey('character_id') ||
-            map.containsKey('characterId') ||
-            map.containsKey('id');
-
-        final hasImage = map.containsKey('image_url') ||
-            map.containsKey('image_path') ||
-            map.containsKey('local_path') ||
-            map.containsKey('url');
-
-        if (hasId && hasImage) {
-          found.add(map);
-        }
-
-        for (final child in map.values) {
-          visit(child);
-        }
-      } else if (value is List) {
-        for (final child in value) {
-          visit(child);
-        }
+  Future<String> _resolveImagePath({
+    required CartoonCharacter character,
+    required SavedStill? still,
+    required String directory,
+  }) async {
+    final localCandidates = <String>[
+      character.imagePath,
+      still?.localPath ?? '',
+    ];
+    for (final candidate in localCandidates) {
+      if (candidate.isNotEmpty && await File(candidate).exists()) {
+        return candidate;
       }
     }
 
-    visit(source);
-    return found;
+    final urls = <String>[
+      character.imageUrl,
+      still?.imageUrl ?? '',
+    ];
+    for (final url in urls) {
+      if (url.isEmpty) continue;
+      final downloaded = await _downloadImage(url, directory, character.id);
+      if (downloaded.isNotEmpty) return downloaded;
+    }
+    return '';
   }
 
   Future<String> _downloadImage(
@@ -433,73 +397,52 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     String characterId,
   ) async {
     final uri = Uri.tryParse(url);
-
-    if (uri == null ||
-        (uri.scheme != 'https' && uri.scheme != 'http')) {
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
       return '';
     }
 
-    final response = await http.get(uri).timeout(
-      const Duration(seconds: 60),
-    );
+    final response = await http.get(uri).timeout(const Duration(seconds: 60));
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) return '';
 
-    if (response.statusCode != 200 ||
-        response.bodyBytes.isEmpty) {
-      return '';
-    }
-
-    final safeId = characterId.replaceAll(
-      RegExp(r'[^a-zA-Z0-9_-]'),
-      '_',
-    );
-
-    final file = File(
-      '$directory/mafix_character_$safeId.png',
-    );
-
-    await file.writeAsBytes(
-      response.bodyBytes,
-      flush: true,
-    );
-
+    final safeId = characterId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final file = File('$directory/mafix_character_$safeId.png');
+    await file.writeAsBytes(response.bodyBytes, flush: true);
     return file.path;
+  }
+
+  void _updateStatus(String status, double progress) {
+    if (!mounted) return;
+    setState(() {
+      _status = status;
+      _progress = progress.clamp(0.0, 1.0).toDouble();
+    });
   }
 
   Future<void> _saveVideo() async {
     final path = _videoPath;
     if (path == null || _busy) return;
-
     try {
-      final saved = await CartoonRenderer.saveToDownloads(
-        videoPath: path,
-      );
-
+      final saved = await CartoonRenderer.saveToDownloads(videoPath: path);
       if (!mounted) return;
-
-      setState(() {
-        _savedPath = saved;
-      });
-
+      setState(() => _savedPath = saved);
       _showMessage('An ajiye video a Downloads.');
-    } catch (e) {
-      _showError('An kasa ajiye video: $e');
+    } catch (error) {
+      _showError('An kasa ajiye video: $error');
     }
   }
 
   Future<void> _openVideo() async {
     final path = _savedPath ?? _videoPath;
     if (path == null) return;
-
     try {
       await CartoonRenderer.openInPlayer(videoPath: path);
-    } catch (e) {
-      _showError('An kasa buɗe video: $e');
+    } catch (error) {
+      _showError('An kasa buɗe video: $error');
     }
   }
 
   void _showError(String message) {
     if (!mounted) return;
-
     setState(() {
       _error = message;
       _status = 'Aikin bai kammala ba.';
@@ -508,31 +451,29 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
   void _showMessage(String message) {
     if (!mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('MAFIX Cartoon Creator'),
-      ),
+      appBar: AppBar(title: const Text('MAFIX Cartoon Creator')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
             'Create 2D Cartoon Video',
-            style: TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           const Text(
-            'Rubuta prompt ka ƙara original audio domin ƙirƙirar cartoon.',
+            'Rubuta prompt ka ƙara original AAC audio domin ƙirƙirar cartoon.',
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Lura: mouth movement yana bin curve da Worker ya bayar kawai. '
+            'Wannan ba cikakken speaker diarization ko phoneme lip-sync ba ne.',
+            style: TextStyle(fontSize: 12),
           ),
           const SizedBox(height: 20),
           TextField(
@@ -551,10 +492,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           const SizedBox(height: 12),
           Card(
             child: ListTile(
-              leading: const Icon(
-                Icons.audio_file,
-                size: 32,
-              ),
+              leading: const Icon(Icons.audio_file, size: 32),
               title: Text(
                 _audioFile?.name ?? 'Add AAC audio',
                 maxLines: 2,
@@ -562,7 +500,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
               ),
               subtitle: Text(
                 _audioFile == null
-                    ? 'Original audio ake buƙata a yanzu.'
+                    ? 'Original AAC audio ake buƙata a yanzu.'
                     : '${(_audioFile!.size / (1024 * 1024)).toStringAsFixed(2)} MB • Original audio',
               ),
               trailing: _audioFile == null
@@ -593,14 +531,10 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                      ),
+                      child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.movie_creation),
-              label: Text(
-                _busy ? 'PROCESSING...' : 'GENERATE CARTOON',
-              ),
+              label: Text(_busy ? 'PROCESSING...' : 'GENERATE CARTOON'),
             ),
           ),
           if (_busy) ...[
@@ -609,9 +543,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
             const SizedBox(height: 10),
             Text(_status),
             const SizedBox(height: 4),
-            Text(
-              '${(_progress * 100).toStringAsFixed(0)}%',
-            ),
+            Text('${(_progress * 100).toStringAsFixed(0)}%'),
           ] else if (_status != 'Ready') ...[
             const SizedBox(height: 16),
             Text(_status),
@@ -622,19 +554,13 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           ],
           if (_error != null) ...[
             const SizedBox(height: 16),
-            Text(
-              _error!,
-              style: const TextStyle(color: Colors.red),
-            ),
+            Text(_error!, style: const TextStyle(color: Colors.red)),
           ],
           if (_videoPath != null) ...[
             const SizedBox(height: 22),
             const Text(
               'MP4 video is ready',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-              ),
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
             ),
             const SizedBox(height: 12),
             SizedBox(
@@ -650,9 +576,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
               onPressed: _savedPath == null ? _saveVideo : null,
               icon: const Icon(Icons.download),
               label: Text(
-                _savedPath == null
-                    ? 'SAVE TO DOWNLOADS'
-                    : 'SAVED TO DOWNLOADS',
+                _savedPath == null ? 'SAVE TO DOWNLOADS' : 'SAVED TO DOWNLOADS',
               ),
             ),
           ],
