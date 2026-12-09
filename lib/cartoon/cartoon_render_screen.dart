@@ -217,9 +217,22 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           continue;
         }
 
+        final matchingAnimation = animation.characters
+            .where(
+              (item) => item.characterId == character.id,
+            )
+            .toList();
+
+        final mouthCurve = matchingAnimation.isEmpty
+            ? <Map<String, dynamic>>[]
+            : matchingAnimation.first.mouthCurve
+                .map((point) => point.toJson())
+                .toList();
+
         renderCharacters.add({
           'characterId': character.id,
           'imagePath': imagePath,
+          'mouthCurve': mouthCurve,
         });
       }
 
