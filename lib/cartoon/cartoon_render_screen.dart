@@ -1,3 +1,4 @@
+
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -6,8 +7,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'audio_format_converter.dart';
+import 'audio_format_policy.dart';
 import 'cartoon_api.dart';
+import 'cartoon_models.dart';
 import 'cartoon_renderer.dart';
+import 'speaker_diarization_service.dart';
+import 'speaker_model_manager.dart';
 
 class CartoonRenderScreen extends StatefulWidget {
   const CartoonRenderScreen({super.key});
@@ -24,12 +30,20 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   final TextEditingController _promptController =
       TextEditingController();
 
+  final AudioFormatConverter _audioConverter =
+      AudioFormatConverter();
+
+  final SpeakerModelManager _modelManager =
+      SpeakerModelManager();
+
   PlatformFile? _audioFile;
   CartoonApi? _api;
+  SpeakerDiarizationService? _diarizationService;
 
   bool _busy = false;
   double _progress = 0;
   String _status = 'Ready';
+
   String? _error;
   String? _jobId;
   String? _videoPath;
@@ -39,6 +53,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   void dispose() {
     _promptController.dispose();
     _api?.close();
+    _diarizationService?.release();
     super.dispose();
   }
 
@@ -57,18 +72,21 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       }
 
       final file = result.files.single;
-      final extension = file.extension?.toLowerCase() ?? '';
 
-      if (extension != 'aac') {
+      if (file.path == null) {
+        _showError('Ba a iya karanta audio file ɗin ba.');
+        return;
+      }
+
+      if (!AudioFormatPolicy.isSupported(file.path!)) {
         _showError(
-          'A yanzu renderer yana karɓar AAC audio kawai. '
-          'M4A ba a tabbatar yana aiki ba.',
+          'Ana karɓar MP3, AAC da M4A kawai.',
         );
         return;
       }
 
-      if (file.path == null) {
-        _showError('Ba a iya karanta audio file ɗin ba.');
+      if (file.size <= 0) {
+        _showError('Audio file ɗin babu komai.');
         return;
       }
 
@@ -80,6 +98,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       setState(() {
         _audioFile = file;
         _error = null;
+        _videoPath = null;
+        _savedPath = null;
       });
     } catch (e) {
       _showError('An kasa zaɓar audio: $e');
@@ -96,7 +116,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   }
 
   Future<CartoonApi> _createApi() async {
-    final key = await _storage.read(key: 'mafix_owner_key');
+    final key = await _storage.read(
+      key: 'mafix_owner_key',
+    );
 
     if (key == null || key.trim().isEmpty) {
       throw Exception(
@@ -118,23 +140,25 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       return;
     }
 
-    if (selectedAudio == null) {
-      _showError(
-        'AI voice bai samu aiwatarwa a backend ba tukuna. '
-        'Saka AAC audio domin kada a ƙirƙiri MP4 mara sauti.',
-      );
+    if (prompt.length > 4000) {
+      _showError('Prompt ya wuce haruffa 4000.');
       return;
     }
 
-    if (selectedAudio.path == null) {
-      _showError('Ba a iya karanta hanyar audio file ɗin ba.');
+    if (selectedAudio == null || selectedAudio.path == null) {
+      _showError('Da farko saka MP3, AAC ko M4A audio.');
+      return;
+    }
+
+    if (!AudioFormatPolicy.isSupported(selectedAudio.path!)) {
+      _showError('Audio format ɗin ba ya cikin waɗanda ake tallafawa.');
       return;
     }
 
     setState(() {
       _busy = true;
       _progress = 0;
-      _status = 'Ana haɗawa da backend...';
+      _status = 'Ana fara aikin...';
       _error = null;
       _videoPath = null;
       _savedPath = null;
@@ -142,6 +166,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     });
 
     CartoonApi? api;
+    SpeakerDiarizationService? diarizer;
 
     try {
       api = await _createApi();
@@ -153,19 +178,78 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
       _api = api;
 
-      final audio = File(selectedAudio.path!);
+      final originalAudio = File(selectedAudio.path!);
 
-      if (!await audio.exists()) {
+      if (!await originalAudio.exists()) {
         throw Exception('Audio file ɗin bai wanzu ba.');
       }
 
+      // STEP 1: Convert source audio to mono 16 kHz WAV.
       _updateStatus(
-        'Ana aika prompt da original audio...',
-        0.05,
+        'Ana shirya audio domin gano muryoyi...',
+        0.04,
       );
 
+      final wavPath =
+          await _audioConverter.convertToMono16kWav(
+        originalAudio.path,
+      );
+
+      final wavFile = File(wavPath);
+
+      if (!await wavFile.exists() ||
+          await wavFile.length() == 0) {
+        throw Exception(
+          'An kasa samar da 16 kHz WAV file.',
+        );
+      }
+
+      // STEP 2: Download/reuse the Sherpa-ONNX models.
+      _updateStatus(
+        'Ana tabbatar da Sherpa-ONNX models...',
+        0.08,
+      );
+
+      final models = await _modelManager.ensureModels();
+
+      // STEP 3: Run genuine local speaker diarization.
+      _updateStatus(
+        'Ana gano muryoyin mutane a cikin audio...',
+        0.12,
+      );
+
+      diarizer = SpeakerDiarizationService(
+        segmentationModelPath: models.segmentation,
+        embeddingModelPath: models.embedding,
+      );
+
+      _diarizationService = diarizer;
+
+      final detectedSpeakers =
+          await diarizer.detectSpeakers(
+        wavFilePath: wavPath,
+      );
+
+      if (detectedSpeakers.isEmpty) {
+        throw Exception(
+          'Sherpa-ONNX bai gano wata murya ba. '
+          'Tabbatar audio ɗin yana da magana.',
+        );
+      }
+
+      final speakerIds = detectedSpeakers
+          .map((item) => item['speaker_id'].toString())
+          .toSet();
+
+      _updateStatus(
+        'An gano ${speakerIds.length} speaker. Ana aika original audio...',
+        0.18,
+      );
+
+      // STEP 4: Send the ORIGINAL audio to the Worker.
+      // WAV is only for local speaker analysis.
       final created = await api.createJob(
-        audioFile: audio,
+        audioFile: originalAudio,
         prompt: prompt,
         targetSeconds: 60,
         style: '2D cartoon',
@@ -174,9 +258,58 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
       final jobId = api.extractJobId(created);
 
+      if (mounted) {
+        setState(() {
+          _jobId = jobId;
+        });
+      }
+
+      // STEP 5: Read the Worker transcript timeline.
       _updateStatus(
-        'An karɓi aikin. Ana samar da characters...',
-        0.10,
+        'An karɓi aikin. Ana haɗa transcript da muryoyin da aka gano...',
+        0.23,
+      );
+
+      final timeline = await api.getTimeline(jobId);
+      final output = CartoonOutput.fromJson(timeline);
+
+      if (output.segments.isEmpty) {
+        throw Exception(
+          'Worker bai dawo da transcript segments ba. '
+          'Ba za a iya haɗa muryoyi da dialogue ba.',
+        );
+      }
+
+      // Map each Worker transcript speaker to the dominant
+      // local Sherpa speaker based on overlapping timestamps.
+      final assignments = _buildTimelineAssignments(
+        output.segments,
+        detectedSpeakers,
+      );
+
+      if (assignments.isEmpty) {
+        throw Exception(
+          'Ba a iya haɗa transcript da muryoyin audio ba.',
+        );
+      }
+
+      // STEP 6: Tell the Worker which speaker owns each
+      // transcript speaker ID.
+      _updateStatus(
+        'Ana danganta muryoyi da dialogue...',
+        0.28,
+      );
+
+      await api.assignSpeakers(
+        jobId: jobId,
+        assignments: assignments,
+      );
+
+      // STEP 7: Get animation and character information
+      // after speaker assignment.
+      _updateStatus(
+        'Ana karɓar character animation data...',
+        0.34,
       );
 
       final animation = await api.getAnimation(jobId);
@@ -187,16 +320,18 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         );
       }
 
+      // STEP 8: Generate character still images.
       _updateStatus(
         'Ana samar da hotunan characters...',
-        0.25,
+        0.40,
       );
 
       final stills = await api.generateStills(jobId);
 
+      // STEP 9: Get final render manifest.
       _updateStatus(
         'Ana karɓar render manifest...',
-        0.45,
+        0.48,
       );
 
       final manifest = await api.getRenderManifest(jobId);
@@ -208,12 +343,17 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       }
 
       final directory = await getTemporaryDirectory();
-      final renderCharacters = <Map<String, dynamic>>[];
 
+      final renderCharacters =
+          <Map<String, dynamic>>[];
+
+      // STEP 10: Prepare character images and local
+      // speaker-based mouth curves.
       for (final character in manifest.characters) {
         String imagePath = character.imagePath;
 
-        if (imagePath.isEmpty && character.imageUrl.isNotEmpty) {
+        if (imagePath.isEmpty &&
+            character.imageUrl.isNotEmpty) {
           imagePath = await _downloadImage(
             character.imageUrl,
             directory.path,
@@ -248,17 +388,39 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           continue;
         }
 
-        final matchingAnimation = animation.characters
-            .where(
-              (item) => item.characterId == character.id,
-            )
-            .toList();
+        final matchingAnimation =
+            animation.characters.where(
+          (item) => item.characterId == character.id,
+        ).toList();
 
-        final mouthCurve = matchingAnimation.isEmpty
+        final animationCharacter =
+            matchingAnimation.isEmpty
+                ? null
+                : matchingAnimation.first;
+
+        final speakerId = _characterSpeakerId(
+          character,
+          animationCharacter,
+        );
+
+        // Create mouth movement from actual local
+        // diarization timestamps.
+        final localMouthCurve = speakerId.isEmpty
             ? <Map<String, dynamic>>[]
-            : matchingAnimation.first.mouthCurve
-                .map((point) => point.toJson())
-                .toList();
+            : _buildMouthCurve(
+                speakerId,
+                detectedSpeakers,
+                animation.durationSeconds,
+              );
+
+        // Use Worker curve only when no matching local
+        // speaker ID was supplied for this character.
+        final mouthCurve = localMouthCurve.isNotEmpty
+            ? localMouthCurve
+            : animationCharacter?.mouthCurve
+                    .map((point) => point.toJson())
+                    .toList() ??
+                <Map<String, dynamic>>[];
 
         renderCharacters.add({
           'characterId': character.id,
@@ -273,6 +435,21 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         );
       }
 
+      final hasMouthData = renderCharacters.any(
+        (character) {
+          final curve = character['mouthCurve'];
+          return curve is List && curve.isNotEmpty;
+        },
+      );
+
+      if (!hasMouthData) {
+        throw Exception(
+          'Ba a samu mouth animation data ba. '
+          'Ba za a samar da video mara mouth movement ba.',
+        );
+      }
+
+      // STEP 11: Render MP4 locally using ORIGINAL audio.
       _updateStatus(
         'Ana ƙirƙirar MP4 a wayarka...',
         0.50,
@@ -282,7 +459,10 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         if (!mounted) return;
 
         setState(() {
-          _progress = 0.50 + (value * 0.50);
+          _progress =
+              (0.50 + (value * 0.50))
+                  .clamp(0.50, 1.0)
+                  .toDouble();
         });
       });
 
@@ -290,24 +470,30 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           ? animation.durationSeconds
           : 60.0;
 
-      final output = await CartoonRenderer.render(
+      final video = await CartoonRenderer.render(
         arguments: {
-          'audioPath': audio.path,
+          'audioPath': originalAudio.path,
           'audioMode': 'original',
           'durationSeconds': duration,
           'characters': renderCharacters,
         },
       );
 
-      if (!await File(output).exists()) {
-        throw Exception('Ba a sami MP4 file bayan render ba.');
+      if (!await File(video).exists()) {
+        throw Exception(
+          'Ba a sami MP4 file bayan render ba.',
+        );
+      }
+
+      if (await File(video).length() == 0) {
+        throw Exception('MP4 file ɗin babu komai.');
       }
 
       if (!mounted) return;
 
       setState(() {
         _jobId = jobId;
-        _videoPath = output;
+        _videoPath = video;
         _progress = 1;
         _status = 'An kammala ƙirƙirar MP4.';
       });
@@ -317,6 +503,12 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       _showError(e.toString());
     } finally {
       CartoonRenderer.setProgressListener(null);
+
+      diarizer?.release();
+
+      if (identical(_diarizationService, diarizer)) {
+        _diarizationService = null;
+      }
 
       api?.close();
 
@@ -332,12 +524,169 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     }
   }
 
-  void _updateStatus(String status, double progress) {
+  /// For each Worker speaker ID, find the Sherpa speaker
+  /// with the greatest total overlapping dialogue duration.
+  List<Map<String, dynamic>> _buildTimelineAssignments(
+    List<CartoonSegment> transcript,
+    List<Map<String, dynamic>> diarization,
+  ) {
+    final overlapTotals =
+        <String, Map<String, double>>{};
+
+    for (final segment in transcript) {
+      if (segment.speakerId.isEmpty) continue;
+
+      final totals = overlapTotals.putIfAbsent(
+        segment.speakerId,
+        () => <String, double>{},
+      );
+
+      for (final detected in diarization) {
+        final localSpeaker =
+            detected['speaker_id']?.toString() ?? '';
+
+        final start = _number(detected['start']);
+        final end = _number(detected['end']);
+
+        if (localSpeaker.isEmpty || end <= start) {
+          continue;
+        }
+
+        final overlapStart =
+            segment.start > start ? segment.start : start;
+
+        final overlapEnd =
+            segment.end < end ? segment.end : end;
+
+        final overlap = overlapEnd - overlapStart;
+
+        if (overlap > 0) {
+          totals[localSpeaker] =
+              (totals[localSpeaker] ?? 0) + overlap;
+        }
+      }
+    }
+
+    final assignments =
+        <Map<String, dynamic>>[];
+
+    for (final entry in overlapTotals.entries) {
+      if (entry.value.isEmpty) continue;
+
+      final sorted = entry.value.entries.toList()
+        ..sort(
+          (a, b) => b.value.compareTo(a.value),
+        );
+
+      assignments.add({
+        'speaker_id': entry.key,
+        'speaker': sorted.first.key,
+      });
+    }
+
+    return assignments;
+  }
+
+  /// Gets the speaker ID associated with a character.
+  String _characterSpeakerId(
+    CartoonCharacter character,
+    AnimationCharacter? animation,
+  ) {
+    if (character.speakerId.isNotEmpty) {
+      return character.speakerId;
+    }
+
+    if (animation != null &&
+        animation.speakerId.isNotEmpty) {
+      return animation.speakerId;
+    }
+
+    if (character.speakerRole.startsWith('speaker_')) {
+      return character.speakerRole;
+    }
+
+    if (animation != null &&
+        animation.speakerRole.startsWith('speaker_')) {
+      return animation.speakerRole;
+    }
+
+    return '';
+  }
+
+  /// Builds mouth-open and mouth-closed events from
+  /// Sherpa's actual speaker timestamps.
+  List<Map<String, dynamic>> _buildMouthCurve(
+    String speakerId,
+    List<Map<String, dynamic>> diarization,
+    double duration,
+  ) {
+    final events = <Map<String, dynamic>>[
+      {
+        't': 0.0,
+        'state': 'closed',
+      },
+    ];
+
+    for (final segment in diarization) {
+      final id = segment['speaker_id']?.toString() ?? '';
+
+      if (id != speakerId) continue;
+
+      final start = _number(segment['start']);
+      final end = _number(segment['end']);
+
+      if (end <= start || start < 0) continue;
+
+      final safeEnd = duration > 0 && end > duration
+          ? duration
+          : end;
+
+      if (safeEnd <= start) continue;
+
+      events.add({
+        't': start,
+        'state': 'open',
+      });
+
+      events.add({
+        't': safeEnd,
+        'state': 'closed',
+      });
+    }
+
+    events.sort((a, b) {
+      final timeCompare =
+          _number(a['t']).compareTo(_number(b['t']));
+
+      if (timeCompare != 0) return timeCompare;
+
+      // At the same timestamp, open must come after closed.
+      final aState = a['state']?.toString() ?? '';
+      final bState = b['state']?.toString() ?? '';
+
+      if (aState == bState) return 0;
+      if (aState == 'closed') return -1;
+      return 1;
+    });
+
+    return events;
+  }
+
+  double _number(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? 0.0;
+  }
+
+  void _updateStatus(
+    String status,
+    double progress,
+  ) {
     if (!mounted) return;
 
     setState(() {
       _status = status;
-      _progress = progress.clamp(0.0, 1.0);
+      _progress =
+          progress.clamp(0.0, 1.0).toDouble();
     });
   }
 
@@ -360,7 +709,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
               item['path'])
           ?.toString();
 
-      if (path != null && path.isNotEmpty) return path;
+      if (path != null && path.isNotEmpty) {
+        return path;
+      }
     }
 
     return '';
@@ -385,7 +736,11 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
               item['image'])
           ?.toString();
 
-      if (url != null && url.startsWith('http')) return url;
+      if (url != null &&
+          (url.startsWith('https://') ||
+              url.startsWith('http://'))) {
+        return url;
+      }
     }
 
     return '';
@@ -435,7 +790,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     final uri = Uri.tryParse(url);
 
     if (uri == null ||
-        (uri.scheme != 'https' && uri.scheme != 'http')) {
+        (uri.scheme != 'https' &&
+            uri.scheme != 'http')) {
       return '';
     }
 
@@ -467,10 +823,12 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
   Future<void> _saveVideo() async {
     final path = _videoPath;
+
     if (path == null || _busy) return;
 
     try {
-      final saved = await CartoonRenderer.saveToDownloads(
+      final saved =
+          await CartoonRenderer.saveToDownloads(
         videoPath: path,
       );
 
@@ -488,10 +846,13 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
   Future<void> _openVideo() async {
     final path = _savedPath ?? _videoPath;
+
     if (path == null) return;
 
     try {
-      await CartoonRenderer.openInPlayer(videoPath: path);
+      await CartoonRenderer.openInPlayer(
+        videoPath: path,
+      );
     } catch (e) {
       _showError('An kasa buɗe video: $e');
     }
@@ -543,7 +904,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
             enabled: !_busy,
             decoration: const InputDecoration(
               labelText: 'Cartoon prompt',
-              hintText: 'Describe the characters and cartoon scene...',
+              hintText:
+                  'Describe the characters and cartoon scene...',
               border: OutlineInputBorder(),
               alignLabelWithHint: true,
             ),
@@ -556,13 +918,13 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
                 size: 32,
               ),
               title: Text(
-                _audioFile?.name ?? 'Add AAC audio',
+                _audioFile?.name ?? 'Add MP3 / AAC / M4A audio',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
                 _audioFile == null
-                    ? 'Original audio ake buƙata a yanzu.'
+                    ? 'Original audio ake buƙata.'
                     : '${(_audioFile!.size / (1024 * 1024)).toStringAsFixed(2)} MB • Original audio',
               ),
               trailing: _audioFile == null
