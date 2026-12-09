@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../cartoon/cartoon_render_screen.dart';
 import '../models/mafix_job.dart';
 import '../services/api_service.dart';
 import 'settings_screen.dart';
@@ -138,6 +139,8 @@ class _HomeScreenState extends State<HomeScreen> {
         error = null;
       });
     } catch (e) {
+      if (!mounted) return;
+
       setState(() {
         error = 'An kasa zaɓar audio: $e';
       });
@@ -315,6 +318,15 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void openCartoonCreator() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const CartoonRenderScreen(),
+      ),
+    );
+  }
+
   String formatDuration(Duration duration) {
     final minutes =
         duration.inMinutes.toString().padLeft(2, '0');
@@ -369,6 +381,27 @@ class _HomeScreenState extends State<HomeScreen> {
           onPressed: checkingBackend ? null : checkBackend,
           icon: const Icon(Icons.refresh),
         ),
+      ),
+    );
+  }
+
+  Widget buildCartoonCreatorCard() {
+    return Card(
+      child: ListTile(
+        leading: const Icon(
+          Icons.movie_creation,
+          color: Colors.deepPurple,
+          size: 32,
+        ),
+        title: const Text(
+          'MAFIX Cartoon Creator',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: const Text(
+          'Create 2D cartoon from prompt and audio',
+        ),
+        trailing: const Icon(Icons.arrow_forward_ios),
+        onTap: openCartoonCreator,
       ),
     );
   }
@@ -568,6 +601,11 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 14),
           buildBackendStatus(),
+
+          // New unified local cartoon creator
+          const SizedBox(height: 12),
+          buildCartoonCreatorCard(),
+
           const SizedBox(height: 16),
           TextField(
             controller: promptController,
