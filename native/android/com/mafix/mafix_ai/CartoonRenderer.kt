@@ -1,3 +1,4 @@
+
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
@@ -32,6 +33,8 @@ class CartoonRenderer(private val context: Context) {
         private const val HEIGHT = 720
         private const val FPS = 24
         private const val MIME = "video/avc"
+        private const val AAC_MIME = "audio/mp4a-latm"
+        private const val MP3_MIME = "audio/mpeg"
     }
 
     private val cancelled = AtomicBoolean(false)
@@ -46,11 +49,15 @@ class CartoonRenderer(private val context: Context) {
     ): String {
         cancelled.set(false)
 
-        val audioPath = arguments["audioPath"]?.toString()
+        val originalAudioPath = arguments["audioPath"]?.toString()
             ?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException(
-                "Original AAC audio is required. AI voice is not available yet."
+                "An MP3 or AAC audio file is required."
             )
+
+        require(File(originalAudioPath).exists()) {
+            "Audio file does not exist"
+        }
 
         val requestedDuration =
             (arguments["durationSeconds"] as? Number)?.toDouble() ?: 60.0
@@ -59,74 +66,111 @@ class CartoonRenderer(private val context: Context) {
             "Video duration must be between 1 and 120 seconds"
         }
 
-        val audioDuration = getAudioDuration(audioPath)
-        val duration = min(requestedDuration, audioDuration)
+        var convertedAudio: File? = null
 
-        require(duration >= 1.0) {
-            "Audio duration is too short"
-        }
+        val audioPath = when (getAudioMime(originalAudioPath)) {
+            AAC_MIME -> originalAudioPath
 
-        val characters = arguments["characters"] as? List<*>
-            ?: emptyList<Any>()
+            MP3_MIME -> {
+                val converted = File(
+                    context.cacheDir,
+                    "mafix_audio_${System.currentTimeMillis()}.m4a"
+                )
+                onProgress(0.02)
+                transcodeMp3ToAac(originalAudioPath, converted)
+                convertedAudio = converted
+                converted.absolutePath
+            }
 
-        require(characters.isNotEmpty()) {
-            "At least one character is required"
-        }
-
-        val output = File(
-            context.cacheDir,
-            "mafix_${System.currentTimeMillis()}.mp4"
-        )
-
-        val bitmaps = loadCharacters(characters)
-
-        require(bitmaps.isNotEmpty()) {
-            "No valid character images were found"
+            else -> throw IllegalArgumentException(
+                "Only MP3 and AAC audio are supported. Detected: " +
+                    getAudioMime(originalAudioPath)
+            )
         }
 
         try {
-            encodeVideo(
-                output = output,
-                audioPath = audioPath,
-                duration = duration,
-                characters = characters,
-                bitmaps = bitmaps,
-                onProgress = onProgress
-            )
-        } finally {
-            bitmaps.values.forEach {
-                if (!it.isRecycled) it.recycle()
+            val audioDuration = getAudioDuration(audioPath)
+            val duration = min(requestedDuration, audioDuration)
+
+            require(duration >= 1.0) {
+                "Audio duration is too short"
             }
-        }
 
-        check(output.exists() && output.length() > 0) {
-            "MP4 file was not created"
-        }
+            val characters = arguments["characters"] as? List<*>
+                ?: emptyList<Any>()
 
-        return output.absolutePath
+            require(characters.isNotEmpty()) {
+                "At least one character is required"
+            }
+
+            val output = File(
+                context.cacheDir,
+                "mafix_${System.currentTimeMillis()}.mp4"
+            )
+
+            val bitmaps = loadCharacters(characters)
+
+            require(bitmaps.isNotEmpty()) {
+                "No valid character images were found"
+            }
+
+            try {
+                encodeVideo(
+                    output = output,
+                    audioPath = audioPath,
+                    duration = duration,
+                    characters = characters,
+                    bitmaps = bitmaps,
+                    onProgress = onProgress
+                )
+            } finally {
+                bitmaps.values.forEach {
+                    if (!it.isRecycled) it.recycle()
+                }
+            }
+
+            check(output.exists() && output.length() > 0) {
+                "MP4 file was not created"
+            }
+
+            return output.absolutePath
+        } finally {
+            convertedAudio?.delete()
+        }
     }
 
-    private fun getAudioDuration(path: String): Double {
-        val file = File(path)
-
-        require(file.exists()) {
-            "Audio file does not exist"
-        }
-
+    private fun getAudioMime(path: String): String {
         val extractor = MediaExtractor()
 
         try {
-            extractor.setDataSource(file.absolutePath)
+            extractor.setDataSource(path)
+
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+                if (mime.startsWith("audio/")) {
+                    return mime
+                }
+            }
+
+            throw IllegalArgumentException("No audio track was found")
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun getAudioDuration(path: String): Double {
+        val extractor = MediaExtractor()
+
+        try {
+            extractor.setDataSource(path)
 
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
 
                 if (!mime.startsWith("audio/")) continue
-
-                require(mime == "audio/mp4a-latm") {
-                    "AAC audio is required. Detected: $mime"
-                }
 
                 val durationUs = if (
                     format.containsKey(MediaFormat.KEY_DURATION)
@@ -146,6 +190,321 @@ class CartoonRenderer(private val context: Context) {
             throw IllegalArgumentException("No audio track was found")
         } finally {
             extractor.release()
+        }
+    }
+
+    /**
+     * Converts MP3 audio to AAC in an MP4 container.
+     * This is needed because MP4 output uses AAC audio.
+     */
+    private fun transcodeMp3ToAac(
+        inputPath: String,
+        output: File
+    ) {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+
+        try {
+            extractor.setDataSource(inputPath)
+
+            var sourceTrack = -1
+            var sourceFormat: MediaFormat? = null
+
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+                if (mime == MP3_MIME) {
+                    sourceTrack = i
+                    sourceFormat = format
+                    break
+                }
+            }
+
+            require(sourceTrack >= 0 && sourceFormat != null) {
+                "The selected file does not contain an MP3 audio track."
+            }
+
+            extractor.selectTrack(sourceTrack)
+
+            val sampleRate = sourceFormat.getInteger(
+                MediaFormat.KEY_SAMPLE_RATE
+            )
+            val channels = sourceFormat.getInteger(
+                MediaFormat.KEY_CHANNEL_COUNT
+            )
+
+            val decoderMime =
+                sourceFormat.getString(MediaFormat.KEY_MIME)
+                    ?: MP3_MIME
+
+            decoder = MediaCodec.createDecoderByType(decoderMime)
+            decoder.configure(sourceFormat, null, null, 0)
+            decoder.start()
+
+            val aacFormat = MediaFormat.createAudioFormat(
+                AAC_MIME,
+                sampleRate,
+                channels
+            ).apply {
+                setInteger(
+                    MediaFormat.KEY_AAC_PROFILE,
+                    MediaCodecInfo.CodecProfileLevel.AACObjectLC
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+            }
+
+            encoder = MediaCodec.createEncoderByType(AAC_MIME)
+            encoder.configure(
+                aacFormat,
+                null,
+                null,
+                MediaCodec.CONFIGURE_FLAG_ENCODE
+            )
+            encoder.start()
+
+            muxer = MediaMuxer(
+                output.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+
+            val decoderInfo = MediaCodec.BufferInfo()
+            val encoderInfo = MediaCodec.BufferInfo()
+
+            var decoderInputEnded = false
+            var decoderOutputEnded = false
+            var encoderInputEnded = false
+            var encoderOutputEnded = false
+            var audioTrack = -1
+
+            while (!encoderOutputEnded) {
+                if (cancelled.get()) {
+                    throw InterruptedException("Audio conversion cancelled")
+                }
+
+                // Feed MP3 packets into the decoder.
+                if (!decoderInputEnded) {
+                    val inputIndex = decoder.dequeueInputBuffer(10_000)
+
+                    if (inputIndex >= 0) {
+                        val inputBuffer = decoder.getInputBuffer(inputIndex)
+                            ?: throw IllegalStateException(
+                                "Could not access MP3 decoder input buffer"
+                            )
+
+                        inputBuffer.clear()
+
+                        val sampleSize = extractor.readSampleData(
+                            inputBuffer,
+                            0
+                        )
+
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(
+                                inputIndex,
+                                0,
+                                0,
+                                0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            decoderInputEnded = true
+                        } else {
+                            decoder.queueInputBuffer(
+                                inputIndex,
+                                0,
+                                sampleSize,
+                                extractor.sampleTime,
+                                0
+                            )
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                // Read decoded PCM and feed it into the AAC encoder.
+                if (!decoderOutputEnded) {
+                    val outputIndex = decoder.dequeueOutputBuffer(
+                        decoderInfo,
+                        10_000
+                    )
+
+                    if (outputIndex >= 0) {
+                        val pcmBuffer = decoder.getOutputBuffer(outputIndex)
+
+                        if (decoderInfo.size > 0 && pcmBuffer != null) {
+                            val encoderInputIndex =
+                                encoder.dequeueInputBuffer(10_000)
+
+                            if (encoderInputIndex < 0) {
+                                decoder.releaseOutputBuffer(
+                                    outputIndex,
+                                    false
+                                )
+                                continue
+                            }
+
+                            val encoderInput =
+                                encoder.getInputBuffer(encoderInputIndex)
+                                    ?: throw IllegalStateException(
+                                        "Could not access AAC encoder input buffer"
+                                    )
+
+                            encoderInput.clear()
+
+                            pcmBuffer.position(decoderInfo.offset)
+                            pcmBuffer.limit(
+                                decoderInfo.offset + decoderInfo.size
+                            )
+
+                            require(
+                                decoderInfo.size <= encoderInput.remaining()
+                            ) {
+                                "Decoded audio chunk is too large for AAC encoder"
+                            }
+
+                            encoderInput.put(pcmBuffer)
+
+                            encoder.queueInputBuffer(
+                                encoderInputIndex,
+                                0,
+                                decoderInfo.size,
+                                decoderInfo.presentationTimeUs,
+                                0
+                            )
+                        }
+
+                        val decoderEos =
+                            decoderInfo.flags and
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+
+                        decoder.releaseOutputBuffer(outputIndex, false)
+
+                        if (decoderEos) {
+                            decoderOutputEnded = true
+                        }
+                    }
+                }
+
+                // Send the end-of-stream signal to the AAC encoder.
+                if (decoderOutputEnded && !encoderInputEnded) {
+                    val inputIndex = encoder.dequeueInputBuffer(10_000)
+
+                    if (inputIndex >= 0) {
+                        encoder.queueInputBuffer(
+                            inputIndex,
+                            0,
+                            0,
+                            0,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        )
+                        encoderInputEnded = true
+                    }
+                }
+
+                // Drain encoded AAC packets into the temporary MP4 file.
+                var draining = true
+
+                while (draining) {
+                    val outputIndex = encoder.dequeueOutputBuffer(
+                        encoderInfo,
+                        10_000
+                    )
+
+                    when {
+                        outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            draining = false
+                        }
+
+                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            check(audioTrack == -1) {
+                                "AAC output format changed more than once"
+                            }
+
+                            audioTrack = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+
+                        outputIndex >= 0 -> {
+                            val encodedBuffer =
+                                encoder.getOutputBuffer(outputIndex)
+
+                            if (
+                                encodedBuffer != null &&
+                                encoderInfo.size > 0 &&
+                                muxerStarted &&
+                                encoderInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                            ) {
+                                encodedBuffer.position(encoderInfo.offset)
+                                encodedBuffer.limit(
+                                    encoderInfo.offset + encoderInfo.size
+                                )
+
+                                muxer.writeSampleData(
+                                    audioTrack,
+                                    encodedBuffer,
+                                    encoderInfo
+                                )
+                            }
+
+                            val encoderEos =
+                                encoderInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+
+                            encoder.releaseOutputBuffer(outputIndex, false)
+
+                            if (encoderEos) {
+                                encoderOutputEnded = true
+                                draining = false
+                            }
+                        }
+                    }
+                }
+            }
+
+            check(muxerStarted) {
+                "AAC conversion did not produce an audio track"
+            }
+        } finally {
+            try {
+                decoder?.stop()
+            } catch (_: Exception) {
+            }
+
+            try {
+                decoder?.release()
+            } catch (_: Exception) {
+            }
+
+            try {
+                encoder?.stop()
+            } catch (_: Exception) {
+            }
+
+            try {
+                encoder?.release()
+            } catch (_: Exception) {
+            }
+
+            try {
+                if (muxerStarted) muxer?.stop()
+            } catch (_: Exception) {
+            }
+
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -216,8 +575,8 @@ class CartoonRenderer(private val context: Context) {
             val audioMime =
                 audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
 
-            require(audioMime == "audio/mp4a-latm") {
-                "AAC audio is required. Detected: $audioMime"
+            require(audioMime == AAC_MIME) {
+                "Internal audio conversion failed. Expected AAC, got: $audioMime"
             }
 
             extractor.selectTrack(sourceAudioTrack)
