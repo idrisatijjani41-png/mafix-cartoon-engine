@@ -326,11 +326,12 @@ class CartoonApi {
     return _decode(response);
   }
 
-  /// Assigns each transcript segment to its generated character.
+  /// Assigns a Worker-recognized role/tag to every transcript segment.
   ///
-  /// [assignments] maps the Worker speaker IDs from the animation response to
-  /// character IDs. The Worker endpoint itself is segment-oriented and expects
-  /// {segment_id, speaker}, so expand that mapping against the job timeline.
+  /// Each assignment maps the timeline speaker ID in [speaker_id] to the role
+  /// or character identifier in [speaker]. The Worker contract accepts role
+  /// names, character IDs, or canonical speaker_N tags in the `speaker` field.
+  /// Segment IDs are taken directly from the timeline and sent unchanged.
   Future<Map<String, dynamic>> assignSpeakers({
     required String jobId,
     required List<Map<String, dynamic>> assignments,
@@ -343,27 +344,29 @@ class CartoonApi {
       );
     }
 
-    final characterBySpeaker = <String, String>{};
+    final roleBySpeakerId = <String, String>{};
     for (final assignment in assignments) {
       final speakerId = assignment['speaker_id']?.toString() ?? '';
-      final characterId = assignment['character_id']?.toString() ?? '';
-      if (speakerId.isNotEmpty && characterId.isNotEmpty) {
-        characterBySpeaker[speakerId] = characterId;
+      final role = (assignment['speaker'] ?? assignment['character_id'])
+              ?.toString() ??
+          '';
+      if (speakerId.isNotEmpty && role.isNotEmpty) {
+        roleBySpeakerId[speakerId] = role;
       }
     }
 
     final segmentAssignments = <Map<String, dynamic>>[];
     for (final segment in segments) {
-      final characterId = characterBySpeaker[segment.speakerId];
-      if (segment.id.isEmpty || segment.speakerId.isEmpty || characterId == null) {
+      final role = roleBySpeakerId[segment.speakerId];
+      if (segment.id.isEmpty || segment.speakerId.isEmpty || role == null) {
         throw FormatException(
           'Ba a iya danganta transcript segment ${segment.id} '
-          'da speaker ${segment.speakerId} zuwa character ba.',
+          'da speaker ${segment.speakerId} zuwa role ba.',
         );
       }
       segmentAssignments.add({
         'segment_id': segment.id,
-        'speaker': characterId,
+        'speaker': role,
       });
     }
 
