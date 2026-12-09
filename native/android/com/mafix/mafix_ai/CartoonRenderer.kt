@@ -1,4 +1,3 @@
-
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
@@ -51,8 +50,7 @@ class CartoonRenderer(private val context: Context) {
             ?: throw IllegalArgumentException("Audio path is missing")
 
         val duration = (arguments["durationSeconds"] as? Number)
-            ?.toDouble()
-            ?: 30.0
+            ?.toDouble() ?: 30.0
 
         require(duration in 1.0..120.0) {
             "Video duration must be between 1 and 120 seconds"
@@ -97,13 +95,16 @@ class CartoonRenderer(private val context: Context) {
 
         for (item in characters) {
             val data = item as? Map<*, *> ?: continue
+
             val id = (
-                data["characterId"] ?: data["character_id"] ?: data["id"]
-            )?.toString() ?: continue
+                data["characterId"]
+                    ?: data["character_id"]
+                    ?: data["id"]
+                )?.toString() ?: continue
 
             val path = (
                 data["imagePath"] ?: data["image_path"]
-            )?.toString() ?: continue
+                )?.toString() ?: continue
 
             val file = File(path)
             if (!file.exists()) continue
@@ -156,12 +157,13 @@ class CartoonRenderer(private val context: Context) {
                 "No audio track was found in this file"
             }
 
-            val audioMime = audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
+            val audioMime =
+                audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
 
             require(audioMime == "audio/mp4a-latm") {
-                "This renderer currently requires AAC audio. "
-                    + "Convert the uploaded audio to AAC before rendering. "
-                    + "Detected: $audioMime"
+                "This renderer currently requires AAC audio. " +
+                    "Convert the uploaded audio to AAC before rendering. " +
+                    "Detected: $audioMime"
             }
 
             extractor.selectTrack(sourceAudioTrack)
@@ -260,7 +262,8 @@ class CartoonRenderer(private val context: Context) {
                         index >= 0 -> {
                             val buffer = encoder.getOutputBuffer(index)
 
-                            if (buffer != null &&
+                            if (
+                                buffer != null &&
                                 bufferInfo.size > 0 &&
                                 muxerStarted
                             ) {
@@ -276,8 +279,9 @@ class CartoonRenderer(private val context: Context) {
                                 )
                             }
 
-                            if (bufferInfo.flags and
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            if (
+                                bufferInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             ) {
                                 encoderDone = true
                             }
@@ -352,8 +356,7 @@ class CartoonRenderer(private val context: Context) {
         durationUs: Long,
         onProgress: (Double) -> Unit
     ) {
-        val bufferSize = 1024 * 1024
-        val buffer = ByteBuffer.allocate(bufferSize)
+        val buffer = ByteBuffer.allocate(1024 * 1024)
         val info = MediaCodec.BufferInfo()
 
         while (true) {
@@ -420,8 +423,10 @@ class CartoonRenderer(private val context: Context) {
             val data = item as? Map<*, *> ?: emptyMap<Any, Any>()
 
             val id = (
-                data["characterId"] ?: data["character_id"] ?: data["id"]
-            )?.toString() ?: ""
+                data["characterId"]
+                    ?: data["character_id"]
+                    ?: data["id"]
+                )?.toString() ?: ""
 
             val bitmap = bitmaps[id]
             val centerX = spacing * (index + 1)
