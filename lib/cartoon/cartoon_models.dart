@@ -1,7 +1,7 @@
 
 import 'dart:convert';
 
-/// Shared JSON helpers
+/// Shared JSON helpers.
 String _string(dynamic value, [String fallback = '']) {
   if (value == null) return fallback;
   return value.toString();
@@ -21,7 +21,13 @@ bool _bool(dynamic value, [bool fallback = false]) {
   if (value is bool) return value;
   if (value is num) return value != 0;
   if (value is String) {
-    return value.toLowerCase() == 'true' || value == '1';
+    final normalized = value.trim().toLowerCase();
+    if (normalized == 'true' || normalized == '1' || normalized == 'yes') {
+      return true;
+    }
+    if (normalized == 'false' || normalized == '0' || normalized == 'no') {
+      return false;
+    }
   }
   return fallback;
 }
@@ -54,7 +60,7 @@ class MouthPoint {
       state: _string(
         json['state'] ?? json['mouth'] ?? json['shape'],
         'closed',
-      ),
+      ).toLowerCase(),
     );
   }
 
@@ -85,6 +91,13 @@ class CartoonSegment {
   });
 
   factory CartoonSegment.fromJson(Map<String, dynamic> json) {
+    final start = _double(
+      json['start'] ?? json['start_seconds'] ?? json['start_time'],
+    );
+    final end = _double(
+      json['end'] ?? json['end_seconds'] ?? json['end_time'],
+    );
+
     return CartoonSegment(
       id: _string(json['id'] ?? json['segment_id']),
       speakerId: _string(
@@ -94,12 +107,8 @@ class CartoonSegment {
         json['speaker_name'] ?? json['speakerName'] ?? json['speaker'],
       ),
       text: _string(json['text'] ?? json['transcript'] ?? json['dialogue']),
-      start: _double(
-        json['start'] ?? json['start_seconds'] ?? json['start_time'],
-      ),
-      end: _double(
-        json['end'] ?? json['end_seconds'] ?? json['end_time'],
-      ),
+      start: start,
+      end: end < start ? start : end,
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -205,7 +214,6 @@ class CartoonOutput {
     final segmentItems = _list(
       json['segments'] ?? json['dialogue_segments'],
     );
-
     final characterItems = _list(
       json['characters'] ?? json['cast'],
     );
@@ -288,7 +296,6 @@ class StillsResult {
     final stillItems = _list(
       json['stills'] ?? json['images'] ?? json['results'],
     );
-
     final missingItems = _list(
       json['missing'] ?? json['missing_character_ids'],
     );
@@ -332,8 +339,13 @@ class AnimationCharacter {
           json['mouthCurve'] ??
           json['mouth'],
     );
-
     final trackData = _map(json['tracks'] ?? json['animation']);
+
+    final points = curveItems
+        .whereType<Map>()
+        .map((item) => MouthPoint.fromJson(_map(item)))
+        .toList()
+      ..sort((a, b) => a.t.compareTo(b.t));
 
     return AnimationCharacter(
       characterId: _string(
@@ -342,11 +354,7 @@ class AnimationCharacter {
       characterName: _string(
         json['character_name'] ?? json['name'],
       ),
-      mouthCurve: curveItems
-          .whereType<Map>()
-          .map((item) => MouthPoint.fromJson(_map(item)))
-          .toList()
-        ..sort((a, b) => a.t.compareTo(b.t)),
+      mouthCurve: points,
       tracks: trackData,
       raw: Map<String, dynamic>.from(json),
     );
@@ -354,7 +362,9 @@ class AnimationCharacter {
 
   /// Returns the mouth state at a given time.
   String stateAt(double seconds) {
-    if (mouthCurve.isEmpty) return 'closed';
+    if (mouthCurve.isEmpty || seconds < mouthCurve.first.t) {
+      return 'closed';
+    }
 
     MouthPoint selected = mouthCurve.first;
 
@@ -409,7 +419,7 @@ class AnimationManifest {
       durationSeconds: _double(
         json['duration_seconds'] ?? json['duration'],
       ),
-      fps: _int(json['fps'], 24),
+      fps: _int(json['fps'], 24) > 0 ? _int(json['fps'], 24) : 24,
       bodyAnimationMode: _string(json['body_animation_mode']),
       lipSyncMode: _string(json['lip_sync_mode']),
       diarizationMode: _string(json['diarization_mode']),
@@ -467,6 +477,12 @@ class RenderManifest {
 /// Utility for safely decoding a JSON response.
 Map<String, dynamic> decodeCartoonJson(String source) {
   final decoded = jsonDecode(source);
-  if (decoded is Map) return _map(decoded);
-  throw const FormatException('Expected a JSON object from MAFIX Worker.');
+
+  if (decoded is Map) {
+    return _map(decoded);
+  }
+
+  throw const FormatException(
+    'Expected a JSON object from MAFIX Worker.',
+  );
 }
