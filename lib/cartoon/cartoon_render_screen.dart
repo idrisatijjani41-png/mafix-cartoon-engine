@@ -1,4 +1,3 @@
-
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -44,6 +43,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   }
 
   Future<void> _pickAudio() async {
+    if (_busy) return;
+
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.audio,
@@ -51,14 +52,17 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         withData: false,
       );
 
-      if (result == null || result.files.isEmpty) return;
+      if (!mounted || result == null || result.files.isEmpty) {
+        return;
+      }
 
       final file = result.files.single;
       final extension = file.extension?.toLowerCase() ?? '';
 
-      if (!['aac', 'm4a'].contains(extension)) {
+      if (extension != 'aac') {
         _showError(
-          'Zaɓi AAC ko M4A audio kawai a yanzu.',
+          'A yanzu renderer yana karɓar AAC audio kawai. '
+          'M4A ba a tabbatar yana aiki ba.',
         );
         return;
       }
@@ -104,6 +108,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   }
 
   Future<void> _generate() async {
+    if (_busy) return;
+
     final prompt = _promptController.text.trim();
     final selectedAudio = _audioFile;
 
@@ -112,12 +118,18 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       return;
     }
 
-    if (selectedAudio != null && selectedAudio.path == null) {
-      _showError('Ba a iya karanta hanyar audio file ɗin ba.');
+    if (selectedAudio == null) {
+      _showError(
+        'AI voice bai samu aiwatarwa a backend ba tukuna. '
+        'Saka AAC audio domin kada a ƙirƙiri MP4 mara sauti.',
+      );
       return;
     }
 
-    if (_busy) return;
+    if (selectedAudio.path == null) {
+      _showError('Ba a iya karanta hanyar audio file ɗin ba.');
+      return;
+    }
 
     setState(() {
       _busy = true;
@@ -133,33 +145,39 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
     try {
       api = await _createApi();
+
+      if (!mounted) {
+        api.close();
+        return;
+      }
+
       _api = api;
 
-      final File? audio = selectedAudio?.path != null
-          ? File(selectedAudio!.path!)
-          : null;
+      final audio = File(selectedAudio.path!);
 
-      setState(() {
-        _status = audio == null
-            ? 'Ana aika prompt domin AI voice...'
-            : 'Ana aika prompt da original audio...';
-      });
+      if (!await audio.exists()) {
+        throw Exception('Audio file ɗin bai wanzu ba.');
+      }
+
+      _updateStatus(
+        'Ana aika prompt da original audio...',
+        0.05,
+      );
 
       final created = await api.createJob(
         audioFile: audio,
         prompt: prompt,
         targetSeconds: 60,
         style: '2D cartoon',
-        audioMode: audio == null ? 'ai_voice' : 'original',
+        audioMode: 'original',
       );
 
       final jobId = api.extractJobId(created);
 
-      setState(() {
-        _jobId = jobId;
-        _status = 'An karɓi aikin. Ana samar da characters...';
-        _progress = 0.10;
-      });
+      _updateStatus(
+        'An karɓi aikin. Ana samar da characters...',
+        0.10,
+      );
 
       final animation = await api.getAnimation(jobId);
 
@@ -169,17 +187,17 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         );
       }
 
-      setState(() {
-        _status = 'Ana samar da hotunan characters...';
-        _progress = 0.25;
-      });
+      _updateStatus(
+        'Ana samar da hotunan characters...',
+        0.25,
+      );
 
       final stills = await api.generateStills(jobId);
 
-      setState(() {
-        _status = 'Ana karɓar render manifest...';
-        _progress = 0.45;
-      });
+      _updateStatus(
+        'Ana karɓar render manifest...',
+        0.45,
+      );
 
       final manifest = await api.getRenderManifest(jobId);
 
@@ -255,10 +273,10 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         );
       }
 
-      setState(() {
-        _status = 'Ana ƙirƙirar MP4 a wayarka...';
-        _progress = 0.50;
-      });
+      _updateStatus(
+        'Ana ƙirƙirar MP4 a wayarka...',
+        0.50,
+      );
 
       CartoonRenderer.setProgressListener((value) {
         if (!mounted) return;
@@ -274,8 +292,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
       final output = await CartoonRenderer.render(
         arguments: {
-          if (audio != null) 'audioPath': audio.path,
-          'audioMode': audio == null ? 'ai_voice' : 'original',
+          'audioPath': audio.path,
+          'audioMode': 'original',
           'durationSeconds': duration,
           'characters': renderCharacters,
         },
@@ -285,7 +303,10 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         throw Exception('Ba a sami MP4 file bayan render ba.');
       }
 
+      if (!mounted) return;
+
       setState(() {
+        _jobId = jobId;
         _videoPath = output;
         _progress = 1;
         _status = 'An kammala ƙirƙirar MP4.';
@@ -297,18 +318,27 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     } finally {
       CartoonRenderer.setProgressListener(null);
 
-      if (mounted) {
-        setState(() {
-          _busy = false;
-        });
-      }
-
       api?.close();
 
       if (identical(_api, api)) {
         _api = null;
       }
+
+      if (mounted) {
+        setState(() {
+          _busy = false;
+        });
+      }
     }
+  }
+
+  void _updateStatus(String status, double progress) {
+    if (!mounted) return;
+
+    setState(() {
+      _status = status;
+      _progress = progress.clamp(0.0, 1.0);
+    });
   }
 
   String _findStillPath(
@@ -437,7 +467,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
   Future<void> _saveVideo() async {
     final path = _videoPath;
-    if (path == null) return;
+    if (path == null || _busy) return;
 
     try {
       final saved = await CartoonRenderer.saveToDownloads(
@@ -502,7 +532,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Rubuta prompt kaɗai, ko ka ƙara original audio.',
+            'Rubuta prompt ka ƙara original audio domin ƙirƙirar cartoon.',
           ),
           const SizedBox(height: 20),
           TextField(
@@ -526,13 +556,13 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
                 size: 32,
               ),
               title: Text(
-                _audioFile?.name ?? 'Add audio (optional)',
+                _audioFile?.name ?? 'Add AAC audio',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
                 _audioFile == null
-                    ? 'Ba ka saka audio ba: AI voice mode'
+                    ? 'Original audio ake buƙata a yanzu.'
                     : '${(_audioFile!.size / (1024 * 1024)).toStringAsFixed(2)} MB • Original audio',
               ),
               trailing: _audioFile == null
