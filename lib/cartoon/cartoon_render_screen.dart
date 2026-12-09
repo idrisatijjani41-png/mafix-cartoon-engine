@@ -36,9 +36,6 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   String? _videoPath;
   String? _savedPath;
 
-  bool get _hasAudio =>
-      _audioFile != null && _audioFile!.path != null;
-
   @override
   void dispose() {
     _promptController.dispose();
