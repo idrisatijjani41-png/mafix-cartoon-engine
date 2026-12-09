@@ -1,4 +1,5 @@
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,12 +26,19 @@ class CartoonApi {
 
   Uri _uri(String path) => Uri.parse('$baseUrl$path');
 
+  Uri _jobUri(String jobId, String endpoint) {
+    final safeId = Uri.encodeComponent(jobId);
+    return _uri('/v1/jobs/$safeId/$endpoint');
+  }
+
   Map<String, dynamic> _decode(http.Response response) {
     try {
       final decoded = jsonDecode(response.body);
+
       if (decoded is Map) {
         return Map<String, dynamic>.from(decoded);
       }
+
       throw const FormatException('Invalid Worker response.');
     } catch (_) {
       throw CartoonApiException(
@@ -51,48 +59,76 @@ class CartoonApi {
 
     try {
       final data = _decode(response);
-      message = (data['error'] ??
-              data['message'] ??
-              data['detail'] ??
-              message)
-          .toString();
-    } catch (_) {
+
+      message = (
+        data['error'] ??
+        data['message'] ??
+        data['detail'] ??
+        message
+      ).toString();
+    } catch (error) {
       if (response.body.isNotEmpty) {
-        message = response.body;
+        message = response.body.length > 500
+            ? response.body.substring(0, 500)
+            : response.body;
       }
     }
 
-    throw CartoonApiException(message, response.statusCode);
+    throw CartoonApiException(
+      message,
+      response.statusCode,
+    );
+  }
+
+  void _validateOwnerKey() {
+    if (ownerKey.trim().isEmpty) {
+      throw const CartoonApiException(
+        'MAFIX owner key bai samu ba. Duba app settings.',
+        401,
+      );
+    }
   }
 
   /// Checks whether the production Worker is reachable.
   Future<Map<String, dynamic>> checkStatus() async {
-    final response = await _client
-        .get(
-          _uri('/v1/status'),
-          headers: _headers,
-        )
-        .timeout(const Duration(seconds: 30));
+    _validateOwnerKey();
 
-    _checkResponse(response);
-    return _decode(response);
+    try {
+      final response = await _client
+          .get(
+            _uri('/v1/status'),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 30));
+
+      _checkResponse(response);
+      return _decode(response);
+    } on TimeoutException {
+      throw const CartoonApiException(
+        'Worker bai amsa cikin lokaci ba.',
+        408,
+      );
+    } on SocketException {
+      throw const CartoonApiException(
+        'Babu internet connection.',
+        0,
+      );
+    }
   }
 
-  /// Creates a cartoon job.
+  /// Creates a cartoon job using supplied original audio.
   ///
-  /// Audio is optional:
-  /// - No audio: audio_mode = ai_voice
-  /// - Audio supplied: audio_mode = original
-  ///
-  /// Worker must support prompt-only jobs before that mode
-  /// can work in production.
+  /// AI voice generation is not enabled in the current backend.
+  /// Therefore an audio file is required.
   Future<Map<String, dynamic>> createJob({
     File? audioFile,
     required String prompt,
     int targetSeconds = 60,
     String style = '2D cartoon',
-    String audioMode = 'ai_voice',
+    String audioMode = 'original',
   }) async {
+    _validateOwnerKey();
+
     final cleanPrompt = prompt.trim();
 
     if (cleanPrompt.length < 8) {
@@ -109,24 +145,25 @@ class CartoonApi {
       );
     }
 
-    if (audioMode != 'ai_voice' && audioMode != 'original') {
-      throw ArgumentError('Audio mode bai dace ba.');
+    if (audioMode != 'original') {
+      throw ArgumentError(
+        'AI Voice bai samu ba tukuna. '
+        'Zaɓi original audio ka saka audio file.',
+      );
     }
 
-    if (audioFile != null && !await audioFile.exists()) {
+    if (audioFile == null) {
+      throw ArgumentError(
+        'Dole ne ka saka audio file kafin ƙirƙirar cartoon.',
+      );
+    }
+
+    if (!await audioFile.exists()) {
       throw ArgumentError('Ba a sami audio file ba.');
     }
 
-    if (audioFile == null && audioMode == 'original') {
-      throw ArgumentError(
-        'Dole ne ka saka original audio.',
-      );
-    }
-
-    if (audioFile != null && audioMode != 'original') {
-      throw ArgumentError(
-        'Idan ka saka audio, dole a yi amfani da original audio.',
-      );
+    if (await audioFile.length() <= 0) {
+      throw ArgumentError('Audio file ɗin babu komai.');
     }
 
     final request = http.MultipartRequest(
@@ -140,40 +177,57 @@ class CartoonApi {
       'prompt': cleanPrompt,
       'target_seconds': targetSeconds,
       'style': style,
-      'audio_mode': audioMode,
+      'audio_mode': 'original',
     });
 
-    if (audioFile != null) {
-      request.files.add(
-        await http.MultipartFile.fromPath(
-          'audio',
-          audioFile.path,
-        ),
-      );
-    }
-
-    final streamed = await _client.send(request).timeout(
-          const Duration(minutes: 3),
-        );
-
-    final response = await http.Response.fromStream(streamed);
-
-    _checkResponse(
-      response,
-      accepted: [200, 201, 202],
+    request.files.add(
+      await http.MultipartFile.fromPath(
+        'audio',
+        audioFile.path,
+      ),
     );
 
-    final data = _decode(response);
+    try {
+      final streamed = await _client.send(request).timeout(
+        const Duration(minutes: 3),
+      );
 
-    if (data['ok'] == false) {
-      throw CartoonApiException(
-        (data['error'] ?? 'Ba a iya ƙirƙirar aikin ba.')
-            .toString(),
-        response.statusCode,
+      final response = await http.Response.fromStream(
+        streamed,
+      ).timeout(
+        const Duration(minutes: 3),
+      );
+
+      _checkResponse(
+        response,
+        accepted: [200, 201, 202],
+      );
+
+      final data = _decode(response);
+
+      if (data['ok'] == false) {
+        throw CartoonApiException(
+          (
+            data['error'] ??
+            'Ba a iya ƙirƙirar aikin ba.'
+          ).toString(),
+          response.statusCode,
+        );
+      }
+
+      return data;
+    } on TimeoutException {
+      throw const CartoonApiException(
+        'Aikin ya ɗauki lokaci fiye da yadda ake tsammani. '
+        'Duba job status kafin sake aikawa.',
+        408,
+      );
+    } on SocketException {
+      throw const CartoonApiException(
+        'Internet connection ya katse yayin aika audio.',
+        0,
       );
     }
-
-    return data;
   }
 
   /// Extracts the job ID from the Worker response.
@@ -182,6 +236,7 @@ class CartoonApi {
 
     if (job is Map) {
       final id = job['id'] ?? job['job_id'];
+
       if (id != null && id.toString().isNotEmpty) {
         return id.toString();
       }
@@ -199,10 +254,12 @@ class CartoonApi {
   }
 
   /// Gets the animation tracks for all characters.
-  Future<AnimationManifest> getAnimation(String jobId) async {
+  Future<AnimationManifest> getAnimation(
+    String jobId,
+  ) async {
     final response = await _client
         .get(
-          _uri('/v1/jobs/$jobId/animation'),
+          _jobUri(jobId, 'animation'),
           headers: _headers,
         )
         .timeout(const Duration(seconds: 60));
@@ -220,7 +277,7 @@ class CartoonApi {
   ) async {
     final response = await _client
         .post(
-          _uri('/v1/jobs/$jobId/stills'),
+          _jobUri(jobId, 'stills'),
           headers: {
             ..._headers,
             'content-type': 'application/json',
@@ -228,17 +285,6 @@ class CartoonApi {
           body: jsonEncode(<String, dynamic>{}),
         )
         .timeout(const Duration(minutes: 3));
-
-    if (response.statusCode == 409) {
-      final data = _decode(response);
-      throw CartoonApiException(
-        (data['error'] ??
-                data['message'] ??
-                'An kai iyakar samar da hotunan characters.')
-            .toString(),
-        409,
-      );
-    }
 
     _checkResponse(
       response,
@@ -254,7 +300,7 @@ class CartoonApi {
   ) async {
     final response = await _client
         .get(
-          _uri('/v1/jobs/$jobId/render-manifest'),
+          _jobUri(jobId, 'render-manifest'),
           headers: _headers,
         )
         .timeout(const Duration(seconds: 60));
@@ -272,7 +318,7 @@ class CartoonApi {
   ) async {
     final response = await _client
         .get(
-          _uri('/v1/jobs/$jobId/timeline'),
+          _jobUri(jobId, 'timeline'),
           headers: _headers,
         )
         .timeout(const Duration(seconds: 60));
@@ -281,14 +327,14 @@ class CartoonApi {
     return _decode(response);
   }
 
-  /// Assigns speakers when speaker assignment is needed.
+  /// Assigns speakers to characters.
   Future<Map<String, dynamic>> assignSpeakers({
     required String jobId,
     required List<Map<String, dynamic>> assignments,
   }) async {
     final response = await _client
         .post(
-          _uri('/v1/jobs/$jobId/speakers'),
+          _jobUri(jobId, 'speakers'),
           headers: {
             ..._headers,
             'content-type': 'application/json',
@@ -318,6 +364,7 @@ class CartoonApiException implements Exception {
   );
 
   @override
-  String toString() => 'CartoonApiException: $message '
-      '(HTTP $statusCode)';
+  String toString() {
+    return 'CartoonApiException: $message (HTTP $statusCode)';
+  }
 }
