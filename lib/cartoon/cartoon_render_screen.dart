@@ -36,6 +36,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   String? _videoPath;
   String? _savedPath;
 
+  bool get _hasAudio =>
+      _audioFile != null && _audioFile!.path != null;
+
   @override
   void dispose() {
     _promptController.dispose();
@@ -58,14 +61,13 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
       if (!['aac', 'm4a'].contains(extension)) {
         _showError(
-          'A yanzu renderer yana buƙatar AAC audio. '
-          'Zaɓi .aac ko .m4a wanda ke ɗauke da AAC.',
+          'Zaɓi AAC ko M4A audio kawai a yanzu.',
         );
         return;
       }
 
       if (file.path == null) {
-        _showError('Ba a iya karanta hanyar audio file ɗin ba.');
+        _showError('Ba a iya karanta audio file ɗin ba.');
         return;
       }
 
@@ -81,6 +83,15 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     } catch (e) {
       _showError('An kasa zaɓar audio: $e');
     }
+  }
+
+  void _removeAudio() {
+    if (_busy) return;
+
+    setState(() {
+      _audioFile = null;
+      _error = null;
+    });
   }
 
   Future<CartoonApi> _createApi() async {
@@ -104,8 +115,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       return;
     }
 
-    if (selectedAudio == null || selectedAudio.path == null) {
-      _showError('Da farko zaɓi AAC audio.');
+    if (selectedAudio != null && selectedAudio.path == null) {
+      _showError('Ba a iya karanta hanyar audio file ɗin ba.');
       return;
     }
 
@@ -127,10 +138,14 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       api = await _createApi();
       _api = api;
 
-      final audio = File(selectedAudio.path!);
+      final File? audio = selectedAudio?.path != null
+          ? File(selectedAudio!.path!)
+          : null;
 
       setState(() {
-        _status = 'Ana aika audio da prompt...';
+        _status = audio == null
+            ? 'Ana aika prompt domin AI voice...'
+            : 'Ana aika prompt da original audio...';
       });
 
       final created = await api.createJob(
@@ -138,6 +153,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
         prompt: prompt,
         targetSeconds: 60,
         style: '2D cartoon',
+        audioMode: audio == null ? 'ai_voice' : 'original',
       );
 
       final jobId = api.extractJobId(created);
@@ -238,8 +254,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
       if (renderCharacters.isEmpty) {
         throw Exception(
-          'Ba a samu hotunan characters da za a iya amfani da su ba. '
-          'Worker ya samar da bayanan aikin, amma hotunan ba su samu ba.',
+          'Ba a samu hotunan characters da za a iya amfani da su ba.',
         );
       }
 
@@ -262,7 +277,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
 
       final output = await CartoonRenderer.render(
         arguments: {
-          'audioPath': audio.path,
+          if (audio != null) 'audioPath': audio.path,
+          'audioMode': audio == null ? 'ai_voice' : 'original',
           'durationSeconds': duration,
           'characters': renderCharacters,
         },
@@ -489,7 +505,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Rubuta prompt, saka audio, sannan ka ƙirƙiri cartoon.',
+            'Rubuta prompt kaɗai, ko ka ƙara original audio.',
           ),
           const SizedBox(height: 20),
           TextField(
@@ -513,21 +529,34 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
                 size: 32,
               ),
               title: Text(
-                _audioFile?.name ?? 'Upload AAC audio',
+                _audioFile?.name ?? 'Add audio (optional)',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
                 _audioFile == null
-                    ? 'AAC / M4A • Maximum 30 MB'
-                    : '${(_audioFile!.size / (1024 * 1024)).toStringAsFixed(2)} MB',
+                    ? 'Ba ka saka audio ba: AI voice mode'
+                    : '${(_audioFile!.size / (1024 * 1024)).toStringAsFixed(2)} MB • Original audio',
               ),
-              trailing: IconButton(
-                onPressed: _busy ? null : _pickAudio,
-                icon: const Icon(Icons.upload_file),
-              ),
+              trailing: _audioFile == null
+                  ? IconButton(
+                      onPressed: _busy ? null : _pickAudio,
+                      icon: const Icon(Icons.upload_file),
+                    )
+                  : IconButton(
+                      onPressed: _busy ? null : _removeAudio,
+                      icon: const Icon(Icons.close),
+                    ),
             ),
           ),
+          if (_audioFile != null) ...[
+            const SizedBox(height: 6),
+            TextButton.icon(
+              onPressed: _busy ? null : _pickAudio,
+              icon: const Icon(Icons.swap_horiz),
+              label: const Text('Change audio'),
+            ),
+          ],
           const SizedBox(height: 16),
           SizedBox(
             height: 52,
