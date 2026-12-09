@@ -1,21 +1,28 @@
 
 package com.mafix.mafix_ai
 
-import android.net.Uri
+import android.content.ContentValues
 import android.content.Intent
 import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
 
     private val channelName = "mafix/cartoon_renderer"
     private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var renderer: CartoonRenderer? = null
     private var channel: MethodChannel? = null
 
@@ -34,7 +41,9 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
 
                     "render" -> {
-                        val arguments = call.arguments as? Map<String, Any?>
+                        val arguments =
+                            call.arguments as? Map<String, Any?>
+
                         if (arguments == null) {
                             result.error(
                                 "INVALID_ARGUMENTS",
@@ -47,7 +56,7 @@ class MainActivity : FlutterActivity() {
                         executor.execute {
                             try {
                                 val path = renderer?.render(arguments) { progress ->
-                                    Handler(Looper.getMainLooper()).post {
+                                    mainHandler.post {
                                         methodChannel.invokeMethod(
                                             "progress",
                                             progress
@@ -57,14 +66,15 @@ class MainActivity : FlutterActivity() {
                                     "Renderer is not ready"
                                 )
 
-                                Handler(Looper.getMainLooper()).post {
+                                mainHandler.post {
                                     result.success(path)
                                 }
                             } catch (error: Exception) {
-                                Handler(Looper.getMainLooper()).post {
+                                mainHandler.post {
                                     result.error(
                                         "RENDER_FAILED",
-                                        error.message ?: "Video rendering failed",
+                                        error.message
+                                            ?: "Video rendering failed",
                                         null
                                     )
                                 }
@@ -87,19 +97,21 @@ class MainActivity : FlutterActivity() {
 
                         executor.execute {
                             try {
-                                val savedPath = renderer?.saveToDownloads(path)
-                                    ?: throw IllegalStateException(
-                                        "Renderer is not ready"
-                                    )
+                                val savedPath =
+                                    renderer?.saveToDownloads(path)
+                                        ?: throw IllegalStateException(
+                                            "Renderer is not ready"
+                                        )
 
-                                Handler(Looper.getMainLooper()).post {
+                                mainHandler.post {
                                     result.success(savedPath)
                                 }
                             } catch (error: Exception) {
-                                Handler(Looper.getMainLooper()).post {
+                                mainHandler.post {
                                     result.error(
                                         "SAVE_FAILED",
-                                        error.message ?: "Could not save video",
+                                        error.message
+                                            ?: "Could not save video",
                                         null
                                     )
                                 }
@@ -120,28 +132,45 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
 
-                        try {
-                            val uri = if (path.startsWith("content://")) {
-                                Uri.parse(path)
-                            } else {
-                                Uri.fromFile(File(path))
-                            }
+                        executor.execute {
+                            try {
+                                val uri = getPlayableUri(path)
 
-                            val intent = Intent(
-                                Intent.ACTION_VIEW
-                            ).apply {
-                                setDataAndType(uri, "video/mp4")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
+                                mainHandler.post {
+                                    try {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW
+                                        ).apply {
+                                            setDataAndType(
+                                                uri,
+                                                "video/mp4"
+                                            )
+                                            addFlags(
+                                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                            )
+                                        }
 
-                            startActivity(intent)
-                            result.success(true)
-                        } catch (error: Exception) {
-                            result.error(
-                                "PLAYER_FAILED",
-                                error.message ?: "Could not open video player",
-                                null
-                            )
+                                        startActivity(intent)
+                                        result.success(true)
+                                    } catch (error: Exception) {
+                                        result.error(
+                                            "PLAYER_FAILED",
+                                            error.message
+                                                ?: "No video player is available",
+                                            null
+                                        )
+                                    }
+                                }
+                            } catch (error: Exception) {
+                                mainHandler.post {
+                                    result.error(
+                                        "PLAYER_FAILED",
+                                        error.message
+                                            ?: "Could not prepare video for playback",
+                                        null
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -156,12 +185,94 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun getPlayableUri(path: String): Uri {
+        if (path.startsWith("content://")) {
+            return Uri.parse(path)
+        }
+
+        val source = File(path)
+
+        require(source.exists() && source.length() > 0) {
+            "Video file does not exist or is empty"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    "MAFIX_${System.currentTimeMillis()}.mp4"
+                )
+                put(
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    "video/mp4"
+                )
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_MOVIES + "/MAFIX"
+                )
+                put(
+                    MediaStore.MediaColumns.IS_PENDING,
+                    1
+                )
+            }
+
+            val uri = contentResolver.insert(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: throw IllegalStateException(
+                "Could not prepare video for playback"
+            )
+
+            try {
+                contentResolver.openOutputStream(uri).use { output ->
+                    requireNotNull(output) {
+                        "Could not open video output"
+                    }
+
+                    FileInputStream(source).use { input ->
+                        input.copyTo(output)
+                    }
+                }
+
+                val completedValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+
+                contentResolver.update(
+                    uri,
+                    completedValues,
+                    null,
+                    null
+                )
+
+                return uri
+            } catch (error: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw error
+            }
+        }
+
+        MediaScannerConnection.scanFile(
+            this,
+            arrayOf(source.absolutePath),
+            arrayOf("video/mp4"),
+            null
+        )
+
+        throw IllegalStateException(
+            "Opening cached videos on this Android version requires " +
+                "a FileProvider configuration."
+        )
+    }
+
     override fun onDestroy() {
         renderer?.cancel()
         executor.shutdownNow()
         channel?.setMethodCallHandler(null)
+
         channel = null
         renderer = null
+
         super.onDestroy()
     }
 }
