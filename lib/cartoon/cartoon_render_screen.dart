@@ -8,7 +8,6 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'cartoon_api.dart';
-import 'cartoon_models.dart';
 import 'cartoon_renderer.dart';
 
 class CartoonRenderScreen extends StatefulWidget {
@@ -36,9 +35,6 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
   String? _jobId;
   String? _videoPath;
   String? _savedPath;
-
-  DateTime? _startedAt;
-  Duration _elapsed = Duration.zero;
 
   @override
   void dispose() {
@@ -123,8 +119,6 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       _videoPath = null;
       _savedPath = null;
       _jobId = null;
-      _startedAt = DateTime.now();
-      _elapsed = Duration.zero;
     });
 
     CartoonApi? api;
@@ -218,7 +212,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
           }
         }
 
-        if (imagePath.isEmpty || !await File(imagePath).exists()) {
+        if (imagePath.isEmpty ||
+            !await File(imagePath).exists()) {
           continue;
         }
 
@@ -249,8 +244,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       });
 
       final duration = animation.durationSeconds > 0
-    ? animation.durationSeconds
-    : 60.0;
+          ? animation.durationSeconds
+          : 60.0;
 
       final output = await CartoonRenderer.render(
         arguments: {
@@ -283,6 +278,7 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       }
 
       api?.close();
+
       if (identical(_api, api)) {
         _api = null;
       }
@@ -391,7 +387,8 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       const Duration(seconds: 60),
     );
 
-    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+    if (response.statusCode != 200 ||
+        response.bodyBytes.isEmpty) {
       return '';
     }
 
@@ -400,7 +397,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
       '_',
     );
 
-    final file = File('$directory/mafix_character_$safeId.png');
+    final file = File(
+      '$directory/mafix_character_$safeId.png',
+    );
 
     await file.writeAsBytes(
       response.bodyBytes,
@@ -457,13 +456,6 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
-  }
-
-  String get _elapsedText {
-    final seconds = _elapsed.inSeconds;
-    final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
-    final remaining = (seconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$remaining';
   }
 
   @override
@@ -548,7 +540,9 @@ class _CartoonRenderScreenState extends State<CartoonRenderScreen> {
             const SizedBox(height: 10),
             Text(_status),
             const SizedBox(height: 4),
-            Text('${(_progress * 100).toStringAsFixed(0)}%'),
+            Text(
+              '${(_progress * 100).toStringAsFixed(0)}%',
+            ),
           ] else if (_status != 'Ready') ...[
             const SizedBox(height: 16),
             Text(_status),
