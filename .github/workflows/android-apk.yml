@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Android ARM64 APK
     runs-on: ubuntu-latest
 
     steps:
@@ -139,12 +139,35 @@ jobs:
       - name: Run tests
         run: flutter test
 
-      - name: Build release APK
-        run: flutter build apk --release
+      - name: Build ARM64 release APK only
+        run: |
+          flutter build apk \
+            --release \
+            --target-platform android-arm64
+
+      - name: Verify APK and report size
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "APK was not generated."
+            exit 1
+          fi
+
+          echo "APK size:"
+          du -h "$APK"
+
+          echo "Native libraries included:"
+          unzip -l "$APK" | grep "lib/arm64-v8a/" || true
+
+          if ! unzip -l "$APK" | grep -q "lib/arm64-v8a/"; then
+            echo "ARM64 native libraries were not found."
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MAFIX-Android-APK
+          name: MAFIX-Android-ARM64-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
