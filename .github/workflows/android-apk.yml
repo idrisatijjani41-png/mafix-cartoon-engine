@@ -34,72 +34,71 @@ jobs:
               --org com.mafix .
           fi
 
-      - name: Set Android SDK versions
+      - name: Configure Android SDK and ARM64 only
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           path = Path("android/app/build.gradle.kts")
-          if not path.exists():
-              raise SystemExit("Android Gradle file missing.")
-
           text = path.read_text()
 
-          text, sdk_count = re.subn(
-              r'(?m)^(\s*)compileSdk\s*=\s*.*$',
+          text, sdk = re.subn(
+              r'(?m)^(\s*)compileSdk\s*=.*$',
               r'\1compileSdk = 36',
-              text,
-              count=1
+              text, count=1
           )
 
-          text, min_count = re.subn(
-              r'(?m)^(\s*)minSdk\s*=\s*.*$',
+          text, minimum = re.subn(
+              r'(?m)^(\s*)minSdk\s*=.*$',
               r'\1minSdk = 23',
-              text,
-              count=1
+              text, count=1
           )
 
-          if sdk_count != 1 or min_count != 1:
-              raise SystemExit("Could not set compileSdk/minSdk.")
+          if sdk != 1 or minimum != 1:
+              raise SystemExit("Android SDK configuration failed.")
+
+          text, abi = re.subn(
+              r'(?m)^(\s*)minSdk\s*=\s*23\s*$',
+              r'\1minSdk = 23\n\1ndk {\n\1    abiFilters += setOf("arm64-v8a")\n\1}',
+              text, count=1
+          )
+
+          if abi != 1:
+              raise SystemExit("ARM64 ABI filter could not be added.")
 
           path.write_text(text)
-          print("compileSdk=36, minSdk=23")
+          print("ARM64 ABI filter configured.")
           PY
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Force Android plugin compile SDK to 36
+      - name: Configure plugin compile SDK
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          pub_cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+          cache = Path.home() / ".pub-cache/hosted/pub.dev"
 
-          if not pub_cache.exists():
+          if not cache.exists():
               raise SystemExit("Pub cache not found.")
 
-          changed = []
-
-          for gradle_file in pub_cache.glob("*/android/build.gradle*"):
-              original = gradle_file.read_text()
-
+          for file in cache.glob("*/android/build.gradle*"):
+              original = file.read_text()
               updated, count = re.subn(
                   r'(?m)^(\s*)compileSdk(?:Version)?\s*(?:=\s*)?(?:flutter\.compileSdkVersion|[0-9]+)\s*$',
                   r'\1compileSdk = 36',
                   original
               )
-
               if count:
-                  gradle_file.write_text(updated)
-                  changed.append(str(gradle_file))
+                  file.write_text(updated)
 
-          print(f"Updated {len(changed)} plugin Gradle files.")
+          print("Plugin SDK configuration checked.")
           PY
 
-      - name: Install native renderer files if available
+      - name: Install native renderer files
         run: |
           if [ -d native/android/com/mafix/mafix_ai ]; then
             mkdir -p android/app/src/main/kotlin/com/mafix/mafix_ai
@@ -122,12 +121,12 @@ jobs:
           ]
 
           for permission in permissions:
-              if permission.split('"')[1] not in text:
+              name = permission.split('"')[1]
+              if name not in text:
                   text = re.sub(
                       r'(<manifest\b[^>]*>)',
                       r'\1\n    ' + permission,
-                      text,
-                      count=1
+                      text, count=1
                   )
 
           path.write_text(text)
@@ -139,31 +138,40 @@ jobs:
       - name: Run tests
         run: flutter test
 
-      - name: Build ARM64 release APK only
+      - name: Build ARM64 APK
         run: |
           flutter build apk \
             --release \
             --target-platform android-arm64
 
-      - name: Verify APK and report size
+      - name: Verify APK architecture and size
         run: |
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          if [ ! -f "$APK" ]; then
-            echo "APK was not generated."
+          test -f "$APK" || {
+            echo "APK missing."
             exit 1
-          fi
+          }
 
           echo "APK size:"
+          stat -c '%s bytes' "$APK"
           du -h "$APK"
 
-          echo "Native libraries included:"
-          unzip -l "$APK" | grep "lib/arm64-v8a/" || true
+          echo "Included ABIs:"
+          unzip -Z1 "$APK" |
+            awk -F/ '$1 == "lib" && NF >= 3 {print $2}' |
+            sort -u
 
-          if ! unzip -l "$APK" | grep -q "lib/arm64-v8a/"; then
-            echo "ARM64 native libraries were not found."
+          ABIS="$(unzip -Z1 "$APK" |
+            awk -F/ '$1 == "lib" && NF >= 3 {print $2}' |
+            sort -u)"
+
+          if [ "$ABIS" != "arm64-v8a" ]; then
+            echo "ERROR: Unexpected ABI libraries: $ABIS"
             exit 1
           fi
+
+          echo "Verified: ARM64 only."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
