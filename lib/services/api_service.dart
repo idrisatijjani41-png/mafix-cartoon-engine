@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -32,7 +31,10 @@ class ApiService {
 
   Future<void> saveOwnerKey(String key) async {
     if (key.trim().isEmpty) {
-      throw ApiException('Owner Key ba zai zama babu komai ba.', 400);
+      throw ApiException(
+        'Owner Key ba zai zama babu komai ba.',
+        400,
+      );
     }
 
     await _storage.write(
@@ -90,7 +92,9 @@ class ApiService {
 
     try {
       final streamed = await request.send().timeout(_timeout);
-      return await http.Response.fromStream(streamed).timeout(_timeout);
+
+      return await http.Response.fromStream(streamed)
+          .timeout(_timeout);
     } on TimeoutException {
       throw ApiException(
         'Lokacin haɗin backend ya ƙare. Sake gwadawa.',
@@ -98,6 +102,7 @@ class ApiService {
       );
     } catch (e) {
       if (e is ApiException) rethrow;
+
       throw ApiException(
         'An kasa haɗawa da MAFIX backend. Duba internet ɗinka.',
         0,
@@ -162,6 +167,11 @@ class ApiService {
   }
 
   // CREATE JOB WITHOUT AUDIO
+  //
+  // IMPORTANT:
+  // Worker requires multipart/form-data.
+  // Even without audio, send the job settings
+  // as JSON inside the multipart "meta" field.
 
   Future<MafixJob> createJob(
     String prompt,
@@ -183,26 +193,52 @@ class ApiService {
       );
     }
 
-    final response = await _request(
-      'POST',
-      '/v1/jobs',
-      body: {
-        'prompt': text,
-        'target_seconds': seconds,
-        'style': 'cartoon',
-        'source_image': _smartBoyReferenceImageUrl,
-      },
-    );
+    final headers = await _headers();
 
-    final data = _json(response);
+    final uri = Uri.parse('$baseUrl/v1/jobs');
 
-    return MafixJob.fromJson(
-      _extractJob(data, response.statusCode),
-    );
+    final meta = {
+      'prompt': text,
+      'target_seconds': seconds,
+      'style': 'cartoon',
+      'source_image': _smartBoyReferenceImageUrl,
+    };
+
+    final request = http.MultipartRequest('POST', uri)
+      ..headers.addAll(headers)
+      ..fields['meta'] = jsonEncode(meta);
+
+    try {
+      final streamed = await request.send().timeout(
+        const Duration(minutes: 3),
+      );
+
+      final response = await http.Response.fromStream(streamed);
+
+      final data = _json(response);
+
+      return MafixJob.fromJson(
+        _extractJob(data, response.statusCode),
+      );
+    } on TimeoutException {
+      throw ApiException(
+        'Lokacin aika prompt zuwa backend ya ƙare.',
+        408,
+      );
+    } catch (e) {
+      if (e is ApiException) rethrow;
+
+      throw ApiException(
+        'An kasa aika prompt: $e',
+        0,
+      );
+    }
   }
 
   // CREATE JOB WITH AUDIO
-  // Multipart: audio = uploaded file
+  //
+  // Multipart fields:
+  // audio = uploaded audio file
   // meta = JSON text containing job settings
 
   Future<MafixJob> createJobWithAudio({
@@ -285,6 +321,7 @@ class ApiService {
       );
     } catch (e) {
       if (e is ApiException) rethrow;
+
       throw ApiException(
         'An kasa aika audio: $e',
         0,
@@ -294,6 +331,7 @@ class ApiService {
 
   Future<List<MafixJob>> getJobs() async {
     final response = await _request('GET', '/v1/jobs');
+
     final data = _json(response);
 
     dynamic items = data['jobs'] ?? data['items'];
@@ -389,7 +427,10 @@ class ApiService {
     String format = 'srt',
   }) async {
     if (!['srt', 'vtt'].contains(format)) {
-      throw ApiException('Subtitle format ba daidai ba.', 400);
+      throw ApiException(
+        'Subtitle format ba daidai ba.',
+        400,
+      );
     }
 
     final response = await _request(
@@ -406,10 +447,12 @@ class ApiService {
       );
     }
 
-    final contentType = response.headers['content-type'] ?? '';
+    final contentType =
+        response.headers['content-type'] ?? '';
 
     if (contentType.contains('application/json')) {
       final data = _json(response);
+
       final subtitles =
           data['subtitles'] ?? data['content'] ?? data['text'];
 
