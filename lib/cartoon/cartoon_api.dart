@@ -1,10 +1,43 @@
 
+
+```dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+
+String? _nonEmptyString(Object? value) {
+  if (value is! String) {
+    return null;
+  }
+
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+class CartoonApiException implements Exception {
+  final int statusCode;
+  final String message;
+  final String? code;
+
+  const CartoonApiException({
+    required this.statusCode,
+    required this.message,
+    this.code,
+  });
+
+  @override
+  String toString() {
+    final normalizedCode = code?.trim();
+    final status = normalizedCode == null || normalizedCode.isEmpty
+        ? '$statusCode'
+        : '$statusCode $normalizedCode';
+
+    return 'CartoonApiException($status): $message';
+  }
+}
 
 class CartoonApi {
   static const String baseUrl =
@@ -79,12 +112,25 @@ class CartoonApi {
     if (response.statusCode < 200 ||
         response.statusCode >= 300) {
       final error = data['error'];
-      final message = error is String
-          ? error
-          : data['message']?.toString() ??
-              'Request failed: ${response.statusCode}';
+      String? code;
+      String? message;
 
-      throw Exception(message);
+      if (error is Map) {
+        code = _nonEmptyString(error['code']);
+        message = _nonEmptyString(error['message']);
+      } else {
+        message = _nonEmptyString(error);
+      }
+
+      message ??= _nonEmptyString(data['message']);
+      code ??= _nonEmptyString(data['code']);
+      message ??= 'Request failed: ${response.statusCode}';
+
+      throw CartoonApiException(
+        statusCode: response.statusCode,
+        message: message,
+        code: code,
+      );
     }
 
     return data;
@@ -336,3 +382,4 @@ class CartoonApi {
     _client.close();
   }
 }
+```
