@@ -1,12 +1,15 @@
+
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-import '../models/mafix_job.dart';
-import '../services/api_service.dart';
+import '../cartoon/cartoon_api.dart';
+import '../cartoon/cartoon_pipeline_service.dart';
+import '../cartoon/cartoon_renderer.dart';
 import 'settings_screen.dart';
-import 'video_preview_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -16,98 +19,105 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final ApiService api = ApiService();
-  final TextEditingController promptController =
+  static const FlutterSecureStorage _storage =
+      FlutterSecureStorage();
+
+  final TextEditingController _promptController =
       TextEditingController();
 
-  PlatformFile? audioFile;
-  MafixJob? job;
+  PlatformFile? _audioFile;
 
-  Timer? pollingTimer;
-  Timer? clockTimer;
+  bool _audioEnabled = false;
+  bool _busy = false;
+  bool _backendOnline = false;
+  bool _checkingBackend = false;
 
-  DateTime? startedAt;
-  Duration elapsed = Duration.zero;
+  int _seconds = 60;
 
-  int seconds = 60;
+  double _progress = 0;
 
-  bool busy = false;
-  bool backendOnline = false;
-  bool checkingBackend = false;
-  bool polling = false;
+  String _stage = 'Ready';
+  String? _error;
+  String? _jobId;
+  String? _videoPath;
+  String? _savedPath;
 
-  // Audio is OFF by default.
-  bool audioEnabled = false;
+  DateTime? _startedAt;
+  Duration _elapsed = Duration.zero;
 
-  String? error;
+  Timer? _clock;
 
   @override
   void initState() {
     super.initState();
-    checkBackend();
 
-    clockTimer = Timer.periodic(
+    _checkBackend();
+
+    _clock = Timer.periodic(
       const Duration(seconds: 1),
       (_) {
-        if (!mounted || startedAt == null || job == null) {
+        if (!mounted || !_busy || _startedAt == null) {
           return;
         }
 
-        if (job!.isActive) {
-          setState(() {
-            elapsed = DateTime.now().difference(startedAt!);
-          });
-        }
+        setState(() {
+          _elapsed = DateTime.now().difference(_startedAt!);
+        });
       },
     );
   }
 
   @override
   void dispose() {
-    pollingTimer?.cancel();
-    clockTimer?.cancel();
-    promptController.dispose();
+    _clock?.cancel();
+    _promptController.dispose();
     super.dispose();
   }
 
-  Future<void> checkBackend() async {
-    if (checkingBackend) return;
+  Future<void> _checkBackend() async {
+    if (_checkingBackend) return;
 
-    setState(() {
-      checkingBackend = true;
-    });
+    setState(() => _checkingBackend = true);
+
+    CartoonApi? api;
 
     try {
-      await api.status();
+      final key = await _storage.read(
+        key: 'mafix_owner_key',
+      );
+
+      if (key == null || key.trim().isEmpty) {
+        throw Exception('Owner Key bai nan a Settings.');
+      }
+
+      api = CartoonApi(ownerKey: key.trim());
+
+      await api.getStatus();
 
       if (!mounted) return;
 
-      setState(() {
-        backendOnline = true;
-      });
+      setState(() => _backendOnline = true);
     } catch (_) {
       if (!mounted) return;
 
-      setState(() {
-        backendOnline = false;
-      });
+      setState(() => _backendOnline = false);
     } finally {
+      await api?.close();
+
       if (mounted) {
-        setState(() {
-          checkingBackend = false;
-        });
+        setState(() => _checkingBackend = false);
       }
     }
   }
 
-  Future<void> pickAudio() async {
-    if (busy || !audioEnabled) return;
+  Future<void> _pickAudio() async {
+    if (_busy || !_audioEnabled) return;
 
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.audio,
         allowMultiple: false,
-        withData: true,
+        withData: false,
       );
 
       if (!mounted || result == null || result.files.isEmpty) {
@@ -115,266 +125,195 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final selected = result.files.single;
+      final extension = (selected.extension ?? '').toLowerCase();
+
+      if (extension != 'aac' && extension != 'm4a') {
+        _showMessage('A saka AAC ko M4A audio kawai.');
+        return;
+      }
+
+      if (selected.path == null || selected.path!.isEmpty) {
+        _showMessage('Ba a iya karanta audio file ɗin ba.');
+        return;
+      }
 
       if (selected.size <= 0 ||
-          selected.size > 30 * 1024 * 1024) {
-        showMessage('Audio dole ya kasance ƙasa da 30 MB.');
-        return;
-      }
-
-      const allowed = [
-        'mp3',
-        'wav',
-        'm4a',
-        'aac',
-        'ogg',
-        'flac',
-        'opus',
-      ];
-
-      final extension =
-          selected.extension?.toLowerCase() ?? '';
-
-      if (!allowed.contains(extension)) {
-        showMessage('Ba a tallafa wa wannan audio format.');
-        return;
-      }
-
-      if (selected.bytes == null && selected.path == null) {
-        showMessage('Ba a iya karanta audio file ɗin ba.');
+          selected.size > 12 * 1024 * 1024) {
+        _showMessage('Audio dole ya kasance ƙasa da 12 MB.');
         return;
       }
 
       setState(() {
-        audioFile = selected;
-        error = null;
+        _audioFile = selected;
+        _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
-
       setState(() {
-        error = 'An kasa zaɓar audio: $e';
+        _error = 'An kasa zaɓar audio: $e';
       });
     }
   }
 
-  void removeAudio() {
-    if (busy) return;
+  void _setAudio(bool value) {
+    if (_busy) return;
 
     setState(() {
-      audioFile = null;
-      error = null;
-    });
-  }
+      _audioEnabled = value;
 
-  void setAudioEnabled(bool value) {
-    if (busy) return;
-
-    setState(() {
-      audioEnabled = value;
-
-      // When audio is switched OFF, remove the selected file.
       if (!value) {
-        audioFile = null;
+        _audioFile = null;
       }
 
-      error = null;
+      _error = null;
     });
   }
 
-  Future<void> generate() async {
-    if (busy) return;
+  Future<void> _generate() async {
+    if (_busy) return;
 
-    final text = promptController.text.trim();
+    final prompt = _promptController.text.trim();
 
-    if (text.length < 8) {
+    if (prompt.length < 8) {
       setState(() {
-        error = 'Rubuta prompt mai aƙalla haruffa 8.';
+        _error = 'Rubuta prompt mai aƙalla haruffa 8.';
       });
       return;
     }
 
-    if (text.length > 4000) {
+    if (prompt.length > 4000) {
       setState(() {
-        error = 'Prompt ya wuce haruffa 4000.';
+        _error = 'Prompt ya wuce haruffa 4000.';
       });
       return;
     }
 
-    if (audioEnabled && audioFile == null) {
+    if (_audioEnabled && _audioFile == null) {
       setState(() {
-        error =
-            'Audio yana ON. Ka zaɓi audio ko ka kashe Audio.';
+        _error = 'Audio yana ON. Ka zaɓi audio file.';
       });
       return;
     }
 
     setState(() {
-      busy = true;
-      error = null;
-      job = null;
-      elapsed = Duration.zero;
+      _busy = true;
+      _progress = 0;
+      _stage = 'Ana fara aikin...';
+      _error = null;
+      _jobId = null;
+      _videoPath = null;
+      _savedPath = null;
+      _elapsed = Duration.zero;
+      _startedAt = DateTime.now();
     });
 
     try {
-      final MafixJob created;
+      final key = await _storage.read(
+        key: 'mafix_owner_key',
+      );
 
-      if (audioEnabled && audioFile != null) {
-        // Audio ON: send prompt and audio together.
-        created = await api.createJobWithAudio(
-          prompt: text,
-          seconds: seconds,
-          audioFile: audioFile!,
+      if (key == null || key.trim().isEmpty) {
+        throw Exception(
+          'Da farko saka MAFIX Owner Key a Settings.',
         );
-      } else {
-        // Audio OFF: send prompt only.
-        created = await api.createJob(text, seconds);
       }
+
+      final service = CartoonPipelineService(
+        ownerKey: key.trim(),
+      );
+
+      final output = await service.generate(
+        prompt: prompt,
+        targetSeconds: _seconds,
+        originalAudio: _audioEnabled
+            ? File(_audioFile!.path!)
+            : null,
+        onJobCreated: (id) {
+          if (!mounted) return;
+          setState(() => _jobId = id);
+        },
+        onProgress: (stage, progress) {
+          if (!mounted) return;
+
+          setState(() {
+            _stage = stage;
+            _progress = progress;
+          });
+        },
+      );
 
       if (!mounted) return;
 
       setState(() {
-        job = created;
-        startedAt = DateTime.now();
-        audioFile = null;
+        _videoPath = output;
+        _progress = 1;
+        _stage = 'An kammala ƙirƙirar MP4.';
+        _audioFile = null;
       });
 
-      promptController.clear();
-      startPolling();
+      _promptController.clear();
 
-      showMessage('An karɓi aikin daga backend.');
+      _showMessage('An ƙirƙiri MP4 cikin wayarka.');
     } catch (e) {
       if (!mounted) return;
 
       setState(() {
-        error = e.toString();
+        _error = e.toString();
+        _stage = 'Aikin bai kammala ba.';
       });
     } finally {
       if (mounted) {
         setState(() {
-          busy = false;
+          _busy = false;
         });
       }
     }
   }
 
-  void startPolling() {
-    pollingTimer?.cancel();
+  Future<void> _openVideo() async {
+    final path = _savedPath ?? _videoPath;
 
-    pollingTimer = Timer.periodic(
-      const Duration(seconds: 8),
-      (_) => refreshJob(),
-    );
-  }
-
-  Future<void> refreshJob() async {
-    final current = job;
-
-    if (current == null || polling || !current.isActive) {
-      if (current != null && !current.isActive) {
-        pollingTimer?.cancel();
-      }
-      return;
-    }
-
-    polling = true;
+    if (path == null) return;
 
     try {
-      final updated = await api.getJob(current.id);
-
-      if (!mounted) return;
-
-      setState(() {
-        job = updated;
-      });
-
-      if (!updated.isActive) {
-        pollingTimer?.cancel();
-
-        if (updated.status == 'completed' ||
-            updated.status == 'completed_partial') {
-          showMessage('Backend ya kammala aikin.');
-        }
-      }
+      await CartoonRenderer.openInPlayer(
+        videoPath: path,
+      );
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          error = e.toString();
-        });
-      }
-    } finally {
-      polling = false;
+      _showMessage('An kasa buɗe MP4: $e');
     }
   }
 
-  Future<void> cancelJob() async {
-    final current = job;
+  Future<void> _saveVideo() async {
+    final path = _videoPath;
 
-    if (current == null || busy) return;
-
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    if (path == null || _busy) return;
 
     try {
-      await api.cancel(current.id);
-
-      final updated = await api.getJob(current.id);
+      final saved = await CartoonRenderer.saveToDownloads(
+        videoPath: path,
+      );
 
       if (!mounted) return;
 
-      setState(() {
-        job = updated;
-      });
+      setState(() => _savedPath = saved);
 
-      pollingTimer?.cancel();
-      showMessage('An soke aikin.');
+      _showMessage('An ajiye MP4 a Downloads.');
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          error = e.toString();
-        });
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-        });
-      }
+      _showMessage('An kasa ajiye MP4: $e');
     }
   }
 
-  Future<void> openVideoPreview() async {
-    final current = job;
-    if (current == null) return;
-
-    final url = current.downloadUrl ?? current.videoUrl;
-
-    if (url == null || url.isEmpty) {
-      showMessage('Ba a samu MP4 URL ba tukuna.');
-      return;
-    }
-
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => VideoPreviewScreen(videoUrl: url),
-      ),
-    );
-  }
-
-  String formatDuration(Duration duration) {
+  String _formatDuration(Duration duration) {
     final minutes =
         duration.inMinutes.toString().padLeft(2, '0');
 
-    final secs =
+    final seconds =
         (duration.inSeconds % 60).toString().padLeft(2, '0');
 
-    return '$minutes:$secs';
+    return '$minutes:$seconds';
   }
 
-  void showMessage(String message) {
+  void _showMessage(String message) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -382,83 +321,61 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Color get statusColor {
-    switch (job?.status) {
-      case 'completed':
-        return Colors.green;
-      case 'completed_partial':
-        return Colors.orange;
-      case 'failed':
-        return Colors.red;
-      case 'cancelled':
-        return Colors.grey;
-      case 'running':
-        return Colors.blue;
-      default:
-        return Colors.deepPurple;
-    }
-  }
-
-  Widget buildBackendStatus() {
+  Widget _backendCard() {
     return Card(
       child: ListTile(
         leading: Icon(
-          backendOnline ? Icons.cloud_done : Icons.cloud_off,
-          color: backendOnline ? Colors.green : Colors.red,
+          _backendOnline ? Icons.cloud_done : Icons.cloud_off,
+          color: _backendOnline ? Colors.green : Colors.red,
         ),
         title: const Text('MAFIX Cartoon Engine'),
         subtitle: Text(
-          checkingBackend
+          _checkingBackend
               ? 'Checking connection...'
-              : backendOnline
+              : _backendOnline
                   ? 'Backend connected'
                   : 'Backend unavailable',
         ),
         trailing: IconButton(
-          onPressed: checkingBackend ? null : checkBackend,
+          onPressed: _checkingBackend ? null : _checkBackend,
           icon: const Icon(Icons.refresh),
         ),
       ),
     );
   }
 
-  Widget buildAudioPicker() {
-    final selected = audioFile;
+  Widget _audioCard() {
+    final selected = _audioFile;
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              secondary: const Icon(
-                Icons.audiotrack,
-                color: Colors.deepPurple,
-              ),
+              secondary: const Icon(Icons.audiotrack),
               title: const Text(
                 'Audio',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  fontSize: 17,
                 ),
               ),
               subtitle: Text(
-                audioEnabled
-                    ? 'ON — za a haɗa audio da prompt.'
-                    : 'OFF — prompt kaɗai zai yi aiki.',
+                _audioEnabled
+                    ? 'ON — amfani da audio ɗinka.'
+                    : 'OFF — AI zai samar da murya daga prompt.',
               ),
-              value: audioEnabled,
-              onChanged: busy ? null : setAudioEnabled,
+              value: _audioEnabled,
+              onChanged: _busy ? null : _setAudio,
             ),
-            if (audioEnabled) ...[
+            if (_audioEnabled) ...[
               const Divider(),
               if (selected == null)
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: busy ? null : pickAudio,
+                    onPressed: _busy ? null : _pickAudio,
                     icon: const Icon(Icons.upload_file),
                     label: const Text('UPLOAD AUDIO'),
                   ),
@@ -466,26 +383,21 @@ class _HomeScreenState extends State<HomeScreen> {
               else
                 Row(
                   children: [
-                    const Icon(Icons.audio_file, size: 32),
+                    const Icon(Icons.audio_file, size: 30),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            selected.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            '${(selected.size / (1024 * 1024)).toStringAsFixed(2)} MB',
-                          ),
-                        ],
+                      child: Text(
+                        selected.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     IconButton(
-                      onPressed: busy ? null : removeAudio,
+                      onPressed: _busy
+                          ? null
+                          : () {
+                              setState(() => _audioFile = null);
+                            },
                       icon: const Icon(Icons.close),
                     ),
                   ],
@@ -497,13 +409,10 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget buildJobStatus() {
-    final current = job;
-
-    if (current == null) return const SizedBox.shrink();
-
-    final progress =
-        (current.progress / 100).clamp(0.0, 1.0);
+  Widget _progressCard() {
+    if (!_busy && _jobId == null && _videoPath == null) {
+      return const SizedBox.shrink();
+    }
 
     return Card(
       child: Padding(
@@ -514,70 +423,56 @@ class _HomeScreenState extends State<HomeScreen> {
             const Text(
               'CARTOON PRODUCTION',
               style: TextStyle(
-                color: Colors.deepPurple,
                 fontWeight: FontWeight.bold,
+                color: Colors.deepPurple,
               ),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    current.title,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                Text(
-                  current.status.toUpperCase(),
-                  style: TextStyle(
-                    color: statusColor,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
+            Text(
+              _stage,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            const SizedBox(height: 14),
-            LinearProgressIndicator(value: progress),
+            const SizedBox(height: 12),
+            LinearProgressIndicator(
+              value: _progress.clamp(0.0, 1.0),
+            ),
             const SizedBox(height: 8),
             Text(
-              '${current.progress.toStringAsFixed(1)}%',
+              '${(_progress * 100).toStringAsFixed(1)}%',
             ),
-            if (current.isActive) ...[
-              const SizedBox(height: 12),
+            if (_busy) ...[
+              const SizedBox(height: 8),
               Text(
-                'Processing time: ${formatDuration(elapsed)}',
+                'Processing time: ${_formatDuration(_elapsed)}',
               ),
             ],
-            if (current.stage.isNotEmpty)
-              Text('Stage: ${current.stage}'),
-            if (current.error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  current.error!,
-                  style: const TextStyle(color: Colors.red),
-                ),
-              ),
-            if (current.isActive) ...[
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: busy ? null : cancelJob,
-                icon: const Icon(Icons.cancel),
-                label: const Text('CANCEL'),
-              ),
+            if (_jobId != null) ...[
+              const SizedBox(height: 8),
+              SelectableText('Job ID: $_jobId'),
             ],
-            if (current.hasFinalVideo) ...[
+            if (_videoPath != null) ...[
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
-                height: 52,
                 child: FilledButton.icon(
-                  onPressed: openVideoPreview,
+                  onPressed: _openVideo,
                   icon: const Icon(Icons.play_circle_fill),
-                  label: const Text('PREVIEW & DOWNLOAD MP4'),
+                  label: const Text('PREVIEW MP4'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _saveVideo,
+                  icon: const Icon(Icons.download),
+                  label: Text(
+                    _savedPath == null
+                        ? 'DOWNLOAD MP4'
+                        : 'SAVED TO DOWNLOADS',
+                  ),
                 ),
               ),
             ],
@@ -596,14 +491,16 @@ class _HomeScreenState extends State<HomeScreen> {
           IconButton(
             tooltip: 'Settings',
             icon: const Icon(Icons.settings),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const SettingsScreen(),
-                ),
-              ).then((_) => checkBackend());
-            },
+            onPressed: _busy
+                ? null
+                : () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const SettingsScreen(),
+                      ),
+                    ).then((_) => _checkBackend());
+                  },
           ),
         ],
       ),
@@ -619,29 +516,30 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Write your cartoon prompt. Audio is optional.',
+            'Write your prompt. Audio is optional.',
           ),
           const SizedBox(height: 14),
-          buildBackendStatus(),
+          _backendCard(),
           const SizedBox(height: 16),
           TextField(
-            controller: promptController,
+            controller: _promptController,
             minLines: 4,
             maxLines: 7,
             maxLength: 4000,
+            enabled: !_busy,
             decoration: const InputDecoration(
               labelText: 'Cartoon prompt',
               hintText:
-                  'Describe characters, dialogue, actions and setting...',
+                  'Describe the characters, dialogue, actions and setting...',
               border: OutlineInputBorder(),
               alignLabelWithHint: true,
             ),
           ),
           const SizedBox(height: 10),
-          buildAudioPicker(),
+          _audioCard(),
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
-            value: seconds,
+            value: _seconds,
             decoration: const InputDecoration(
               labelText: 'Video duration',
               border: OutlineInputBorder(),
@@ -654,20 +552,18 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 )
                 .toList(),
-            onChanged: busy
+            onChanged: _busy
                 ? null
                 : (value) {
-                    setState(() {
-                      seconds = value ?? 60;
-                    });
+                    setState(() => _seconds = value ?? 60);
                   },
           ),
           const SizedBox(height: 16),
           SizedBox(
             height: 54,
             child: FilledButton.icon(
-              onPressed: busy ? null : generate,
-              icon: busy
+              onPressed: _busy ? null : _generate,
+              icon: _busy
                   ? const SizedBox(
                       width: 20,
                       height: 20,
@@ -677,11 +573,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     )
                   : const Icon(Icons.movie_creation),
               label: Text(
-                busy ? 'SENDING...' : 'GENERATE CARTOON',
+                _busy ? 'GENERATING...' : 'GENERATE CARTOON',
               ),
             ),
           ),
-          if (error != null) ...[
+          if (_error != null) ...[
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(12),
@@ -690,13 +586,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
-                error!,
+                _error!,
                 style: const TextStyle(color: Colors.red),
               ),
             ),
           ],
-          const SizedBox(height: 20),
-          buildJobStatus(),
+          const SizedBox(height: 18),
+          _progressCard(),
         ],
       ),
     );
