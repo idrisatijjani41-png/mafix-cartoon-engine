@@ -1,6 +1,4 @@
 
-
-```dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -382,4 +380,3 @@ class CartoonApi {
     _client.close();
   }
 }
-```
