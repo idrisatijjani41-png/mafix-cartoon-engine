@@ -34,7 +34,41 @@ jobs:
               --org com.mafix .
           fi
 
-      - name: Configure Android ARM64-only packaging
+      - name: Pin compatible Android Gradle Plugin
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("android/settings.gradle.kts")
+
+          if not path.exists():
+              raise SystemExit("Android settings.gradle.kts not found.")
+
+          text = path.read_text()
+
+          pattern = (
+              r'(id\(["\']com\.android\.application["\']\)'
+              r'\s+version\s+["\'])[^"\']+(["\'])'
+          )
+
+          updated, count = re.subn(
+              pattern,
+              r'\g<1>8.9.1\g<2>',
+              text,
+              count=1
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "Could not safely pin Android Gradle Plugin version."
+              )
+
+          path.write_text(updated)
+          print("Android Gradle Plugin pinned to 8.9.1.")
+          PY
+
+      - name: Configure Android ARM64 packaging
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -70,42 +104,25 @@ jobs:
                   text,
                   count=1
               )
+
               if count != 1:
                   raise SystemExit("Could not configure ARM64 ABI filter.")
 
-          # Remove non-ARM64 prebuilt plugin libraries during APK packaging.
-          if "MAFIX_ARM64_PACKAGING" not in text:
-              marker = re.search(r'(?m)^}\s*\n\s*flutter\s*\{', text)
-
-              if not marker:
-                  raise SystemExit(
-                      "Could not safely locate the end of the Android block."
-                  )
-
-              packaging = '''
-              // MAFIX_ARM64_PACKAGING
-              packaging {
-                  jniLibs {
-                      excludes += setOf(
-                          "**/armeabi-v7a/**",
-                          "**/x86/**",
-                          "**/x86_64/**"
-                      )
-                  }
-              }
-          '''
-
-              text = (
-                  text[:marker.start()]
-                  + packaging
-                  + text[marker.start():]
-              )
+          # Remove the old packaging block if it exists.
+          text = re.sub(
+              r'(?ms)^\s*// MAFIX_ARM64_PACKAGING\s*'
+              r'packaging\s*\{\s*'
+              r'jniLibs\s*\{.*?'
+              r'^\s*\}\s*\}\s*',
+              '',
+              text
+          )
 
           path.write_text(text)
 
           print("Android SDK configured.")
+          print("Minimum SDK: 23.")
           print("ARM64 ABI filter configured.")
-          print("Non-ARM64 JNI libraries excluded.")
           PY
 
       - name: Install dependencies
@@ -126,7 +143,8 @@ jobs:
               original = file.read_text()
 
               updated, count = re.subn(
-                  r'(?m)^(\s*)compileSdk(?:Version)?\s*(?:=\s*)?(?:flutter\.compileSdkVersion|[0-9]+)\s*$',
+                  r'(?m)^(\s*)compileSdk(?:Version)?\s*'
+                  r'(?:=\s*)?(?:flutter\.compileSdkVersion|[0-9]+)\s*$',
                   r'\1compileSdk = 36',
                   original
               )
