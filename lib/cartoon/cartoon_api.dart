@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -28,6 +29,23 @@ class CartoonApi {
       };
 
   Uri _uri(String path) => Uri.parse('$baseUrl$path');
+
+  String extractJobId(Map<String, dynamic> response) {
+    final nestedJob = response['job'];
+
+    final value = response['job_id'] ??
+        response['jobId'] ??
+        response['id'] ??
+        (nestedJob is Map
+            ? nestedJob['id'] ?? nestedJob['job_id']
+            : null);
+
+    if (value == null || value.toString().trim().isEmpty) {
+      throw Exception('Worker bai dawo da Job ID ba.');
+    }
+
+    return value.toString();
+  }
 
   Future<Map<String, dynamic>> _decode(
     http.Response response,
