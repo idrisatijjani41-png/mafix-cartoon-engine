@@ -1,10 +1,8 @@
-
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../cartoon/cartoon_render_screen.dart';
 import '../models/mafix_job.dart';
 import '../services/api_service.dart';
 import 'settings_screen.dart';
@@ -37,6 +35,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool backendOnline = false;
   bool checkingBackend = false;
   bool polling = false;
+
+  // Audio is OFF by default.
+  bool audioEnabled = false;
 
   String? error;
 
@@ -100,6 +101,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> pickAudio() async {
+    if (busy || !audioEnabled) return;
+
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.audio,
@@ -107,12 +110,15 @@ class _HomeScreenState extends State<HomeScreen> {
         withData: true,
       );
 
-      if (result == null || result.files.isEmpty) return;
+      if (!mounted || result == null || result.files.isEmpty) {
+        return;
+      }
 
       final selected = result.files.single;
 
-      if (selected.size > 30 * 1024 * 1024) {
-        showMessage('Audio ya wuce 30 MB.');
+      if (selected.size <= 0 ||
+          selected.size > 30 * 1024 * 1024) {
+        showMessage('Audio dole ya kasance ƙasa da 30 MB.');
         return;
       }
 
@@ -134,6 +140,11 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
+      if (selected.bytes == null && selected.path == null) {
+        showMessage('Ba a iya karanta audio file ɗin ba.');
+        return;
+      }
+
       setState(() {
         audioFile = selected;
         error = null;
@@ -148,12 +159,32 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void removeAudio() {
+    if (busy) return;
+
     setState(() {
       audioFile = null;
+      error = null;
+    });
+  }
+
+  void setAudioEnabled(bool value) {
+    if (busy) return;
+
+    setState(() {
+      audioEnabled = value;
+
+      // When audio is switched OFF, remove the selected file.
+      if (!value) {
+        audioFile = null;
+      }
+
+      error = null;
     });
   }
 
   Future<void> generate() async {
+    if (busy) return;
+
     final text = promptController.text.trim();
 
     if (text.length < 8) {
@@ -163,7 +194,20 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    if (busy) return;
+    if (text.length > 4000) {
+      setState(() {
+        error = 'Prompt ya wuce haruffa 4000.';
+      });
+      return;
+    }
+
+    if (audioEnabled && audioFile == null) {
+      setState(() {
+        error =
+            'Audio yana ON. Ka zaɓi audio ko ka kashe Audio.';
+      });
+      return;
+    }
 
     setState(() {
       busy = true;
@@ -175,13 +219,15 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final MafixJob created;
 
-      if (audioFile != null) {
+      if (audioEnabled && audioFile != null) {
+        // Audio ON: send prompt and audio together.
         created = await api.createJobWithAudio(
           prompt: text,
           seconds: seconds,
           audioFile: audioFile!,
         );
       } else {
+        // Audio OFF: send prompt only.
         created = await api.createJob(text, seconds);
       }
 
@@ -318,15 +364,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void openCartoonCreator() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const CartoonRenderScreen(),
-      ),
-    );
-  }
-
   String formatDuration(Duration duration) {
     final minutes =
         duration.inMinutes.toString().padLeft(2, '0');
@@ -385,27 +422,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget buildCartoonCreatorCard() {
-    return Card(
-      child: ListTile(
-        leading: const Icon(
-          Icons.movie_creation,
-          color: Colors.deepPurple,
-          size: 32,
-        ),
-        title: const Text(
-          'MAFIX Cartoon Creator',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        subtitle: const Text(
-          'Create 2D cartoon from prompt and audio',
-        ),
-        trailing: const Icon(Icons.arrow_forward_ios),
-        onTap: openCartoonCreator,
-      ),
-    );
-  }
-
   Widget buildAudioPicker() {
     final selected = audioFile;
 
@@ -415,59 +431,66 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
-              children: [
-                Icon(
-                  Icons.audiotrack,
-                  color: Colors.deepPurple,
-                ),
-                SizedBox(width: 8),
-                Text(
-                  'Audio (Optional)',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (selected == null)
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: busy ? null : pickAudio,
-                  icon: const Icon(Icons.upload_file),
-                  label: const Text('UPLOAD AUDIO'),
-                ),
-              )
-            else
-              Row(
-                children: [
-                  const Icon(Icons.audio_file, size: 32),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment:
-                          CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          selected.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          '${(selected.size / (1024 * 1024)).toStringAsFixed(2)} MB',
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: busy ? null : removeAudio,
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(
+                Icons.audiotrack,
+                color: Colors.deepPurple,
               ),
+              title: const Text(
+                'Audio',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 17,
+                ),
+              ),
+              subtitle: Text(
+                audioEnabled
+                    ? 'ON — za a haɗa audio da prompt.'
+                    : 'OFF — prompt kaɗai zai yi aiki.',
+              ),
+              value: audioEnabled,
+              onChanged: busy ? null : setAudioEnabled,
+            ),
+            if (audioEnabled) ...[
+              const Divider(),
+              if (selected == null)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: busy ? null : pickAudio,
+                    icon: const Icon(Icons.upload_file),
+                    label: const Text('UPLOAD AUDIO'),
+                  ),
+                )
+              else
+                Row(
+                  children: [
+                    const Icon(Icons.audio_file, size: 32),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment:
+                            CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            selected.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            '${(selected.size / (1024 * 1024)).toStringAsFixed(2)} MB',
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: busy ? null : removeAudio,
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+            ],
           ],
         ),
       ),
@@ -596,16 +619,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Write your cartoon prompt and optionally '
-            'upload an audio file.',
+            'Write your cartoon prompt. Audio is optional.',
           ),
           const SizedBox(height: 14),
           buildBackendStatus(),
-
-          // New unified local cartoon creator
-          const SizedBox(height: 12),
-          buildCartoonCreatorCard(),
-
           const SizedBox(height: 16),
           TextField(
             controller: promptController,
