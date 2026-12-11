@@ -1,3 +1,4 @@
+
 name: Build MAFIX Android APK
 
 on:
@@ -33,7 +34,7 @@ jobs:
               --org com.mafix .
           fi
 
-      - name: Configure Android ARM64 packaging
+      - name: Configure Android SDK
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -59,26 +60,25 @@ jobs:
           if sdk != 1 or minimum != 1:
               raise SystemExit("Could not configure Android SDK.")
 
-          # Configure ABI filter inside defaultConfig.
-          if "abiFilters" not in content:
-              content, count = re.subn(
-                  r'(?m)^(\s*)minSdk\s*=\s*23\s*$',
-                  r'\1minSdk = 23\n'
-                  r'\1ndk {\n'
-                  r'\1    abiFilters += setOf("arm64-v8a")\n'
-                  r'\1}',
-                  content,
-                  count=1
-              )
+          # Remove the conflicting ABI filter.
+          content = re.sub(
+              r'(?ms)^[ \t]*ndk\s*\{\s*'
+              r'abiFilters\s*\+=\s*setOf\("arm64-v8a"\)'
+              r'\s*\}\s*',
+              '',
+              content
+          )
 
-              if count != 1:
-                  raise SystemExit("Could not configure ARM64 ABI filter.")
+          if "abiFilters" in content:
+              raise SystemExit(
+                  "Unexpected abiFilters remains in build.gradle.kts"
+              )
 
           path.write_text(content)
 
           print("Android SDK: 36")
           print("Minimum SDK: 23")
-          print("ABI: arm64-v8a")
+          print("ABI selection: Flutter build command")
           PY
 
       - name: Install dependencies
