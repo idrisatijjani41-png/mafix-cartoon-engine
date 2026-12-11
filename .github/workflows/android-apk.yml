@@ -34,40 +34,6 @@ jobs:
               --org com.mafix .
           fi
 
-      - name: Pin compatible Android Gradle Plugin
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          path = Path("android/settings.gradle.kts")
-
-          if not path.exists():
-              raise SystemExit("Android settings.gradle.kts not found.")
-
-          text = path.read_text()
-
-          pattern = (
-              r'(id\(["\']com\.android\.application["\']\)'
-              r'\s+version\s+["\'])[^"\']+(["\'])'
-          )
-
-          updated, count = re.subn(
-              pattern,
-              r'\g<1>8.9.1\g<2>',
-              text,
-              count=1
-          )
-
-          if count != 1:
-              raise SystemExit(
-                  "Could not safely pin Android Gradle Plugin version."
-              )
-
-          path.write_text(updated)
-          print("Android Gradle Plugin pinned to 8.9.1.")
-          PY
-
       - name: Configure Android ARM64 packaging
         run: |
           python3 - <<'PY'
@@ -108,7 +74,7 @@ jobs:
               if count != 1:
                   raise SystemExit("Could not configure ARM64 ABI filter.")
 
-          # Remove the old packaging block if it exists.
+          # Remove the old incompatible packaging block if present.
           text = re.sub(
               r'(?ms)^\s*// MAFIX_ARM64_PACKAGING\s*'
               r'packaging\s*\{\s*'
