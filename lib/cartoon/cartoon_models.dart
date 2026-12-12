@@ -42,6 +42,21 @@ Map<String, dynamic> _map(dynamic value) {
 
 List<dynamic> _list(dynamic value) => value is List ? value : <dynamic>[];
 
+List<dynamic> _timelineSegments(Map<String, dynamic> value) {
+  final data = _map(value['data']);
+  final timeline = value['timeline'] ?? data['timeline'];
+  if (timeline is List) return timeline;
+  final timelineMap = _map(timeline);
+  return _list(
+    value['segments'] ??
+        value['dialogue_segments'] ??
+        data['segments'] ??
+        data['dialogue_segments'] ??
+        timelineMap['segments'] ??
+        timelineMap['dialogue_segments'],
+  );
+}
+
 /// Lip-sync point for one character.
 class MouthPoint {
   final double t;
@@ -80,13 +95,19 @@ class CartoonSegment {
   factory CartoonSegment.fromJson(Map<String, dynamic> json) {
     final start = _double(json['start'] ?? json['start_seconds'] ?? json['start_time']);
     final end = _double(json['end'] ?? json['end_seconds'] ?? json['end_time']);
+    final id = _string(json['id'] ?? json['segment_id']);
+    if (id.isEmpty || !start.isFinite || !end.isFinite || start < 0 || end <= start) {
+      throw const FormatException(
+        'Timeline segment must have an ID and valid start/end times.',
+      );
+    }
     return CartoonSegment(
-      id: _string(json['id'] ?? json['segment_id']),
+      id: id,
       speakerId: _string(json['speaker_id'] ?? json['speakerId'] ?? json['speaker']),
       speakerName: _string(json['speaker_name'] ?? json['speakerName'] ?? json['speaker']),
       text: _string(json['text'] ?? json['transcript'] ?? json['dialogue']),
       start: start,
-      end: end < start ? start : end,
+      end: end,
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -113,6 +134,7 @@ class CartoonCharacter {
   final String speakerRole;
   final String imageUrl;
   final String imagePath;
+  final String imageBase64;
   final Map<String, dynamic> raw;
 
   const CartoonCharacter({
@@ -123,6 +145,7 @@ class CartoonCharacter {
     this.speakerRole = '',
     this.imageUrl = '',
     this.imagePath = '',
+    this.imageBase64 = '',
     this.raw = const {},
   });
 
@@ -133,7 +156,8 @@ class CartoonCharacter {
         speakerId: _string(json['speaker_id'] ?? json['speakerId']),
         speakerRole: _string(json['speaker_role'] ?? json['speakerRole'] ?? json['role']),
         imageUrl: _string(json['image_url'] ?? json['image'] ?? json['url']),
-        imagePath: _string(json['image_path'] ?? json['local_path']),
+        imagePath: _string(json['image_path'] ?? json['local_path'] ?? json['path']),
+        imageBase64: _string(json['image_base64'] ?? json['base64']),
         raw: Map<String, dynamic>.from(json),
       );
 
@@ -145,6 +169,7 @@ class CartoonCharacter {
         speakerRole: speakerRole,
         imageUrl: imageUrl ?? this.imageUrl,
         imagePath: imagePath ?? this.imagePath,
+        imageBase64: imageBase64,
         raw: raw,
       );
 
@@ -157,6 +182,7 @@ class CartoonCharacter {
         'speaker_role': speakerRole,
         'image_url': imageUrl,
         'image_path': imagePath,
+        'image_base64': imageBase64,
       };
 }
 
@@ -179,16 +205,23 @@ class CartoonOutput {
   });
 
   factory CartoonOutput.fromJson(Map<String, dynamic> json) {
-    final segmentItems = _list(
-  json['segments'] ??
-  json['dialogue_segments'] ??
-  json['timeline'],
-);
-    final characterItems = _list(json['characters'] ?? json['cast']);
+    final data = _map(json['data']);
+    final segmentItems = _timelineSegments(json);
+    final characterItems = _list(
+      json['characters'] ?? json['cast'] ?? data['characters'] ?? data['cast'],
+    );
+    if (segmentItems.any((item) => item is! Map)) {
+      throw const FormatException('Timeline contains an invalid segment.');
+    }
     return CartoonOutput(
-      jobId: _string(json['job_id'] ?? json['id']),
-      status: _string(json['status']),
-      durationSeconds: _double(json['duration_seconds'] ?? json['target_seconds']),
+      jobId: _string(json['job_id'] ?? json['id'] ?? data['job_id'] ?? data['id']),
+      status: _string(json['status'] ?? data['status']),
+      durationSeconds: _double(
+        json['duration_seconds'] ??
+            json['target_seconds'] ??
+            data['duration_seconds'] ??
+            data['target_seconds'],
+      ),
       segments: segmentItems.whereType<Map>().map((item) => CartoonSegment.fromJson(_map(item))).toList(),
       characters: characterItems.whereType<Map>().map((item) => CartoonCharacter.fromJson(_map(item))).toList(),
       raw: Map<String, dynamic>.from(json),
@@ -202,14 +235,28 @@ class SavedStill {
   final String characterName;
   final String localPath;
   final String imageUrl;
+  final String imageBase64;
+  final String role;
+  final String sceneUrl;
 
-  const SavedStill({required this.characterId, required this.characterName, required this.localPath, this.imageUrl = ''});
+  const SavedStill({
+    required this.characterId,
+    required this.characterName,
+    required this.localPath,
+    this.imageUrl = '',
+    this.imageBase64 = '',
+    this.role = '',
+    this.sceneUrl = '',
+  });
 
   factory SavedStill.fromJson(Map<String, dynamic> json) => SavedStill(
         characterId: _string(json['character_id'] ?? json['id']),
         characterName: _string(json['character_name'] ?? json['name']),
-        localPath: _string(json['local_path'] ?? json['image_path']),
+        localPath: _string(json['local_path'] ?? json['image_path'] ?? json['path']),
         imageUrl: _string(json['image_url'] ?? json['url']),
+        imageBase64: _string(json['image_base64'] ?? json['base64']),
+        role: _string(json['role']),
+        sceneUrl: _string(json['scene_url']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -217,6 +264,9 @@ class SavedStill {
         'character_name': characterName,
         'local_path': localPath,
         'image_url': imageUrl,
+        'image_base64': imageBase64,
+        'role': role,
+        'scene_url': sceneUrl,
       };
 }
 
@@ -231,13 +281,32 @@ class StillsResult {
   const StillsResult({required this.ok, this.stills = const [], this.missingCharacterIds = const [], this.message = '', this.raw = const {}});
 
   factory StillsResult.fromJson(Map<String, dynamic> json) {
-    final stillItems = _list(json['stills'] ?? json['images'] ?? json['results']);
-    final missingItems = _list(json['missing'] ?? json['missing_character_ids']);
+    final data = _map(json['data']);
+    final rawStills = json['stills'] ??
+        json['images'] ??
+        json['results'] ??
+        data['stills'] ??
+        data['images'] ??
+        data['results'] ??
+        (json.containsKey('character_id') ? json : null) ??
+        (data.containsKey('character_id') ? data : null);
+    final stillItems = rawStills is Map ? [rawStills] : _list(rawStills);
+    final missingItems = _list(
+      json['missing'] ??
+          json['missing_character_ids'] ??
+          data['missing'] ??
+          data['missing_character_ids'],
+    );
+    if (stillItems.any((item) => item is! Map)) {
+      throw const FormatException('Worker returned an invalid character still.');
+    }
     return StillsResult(
-      ok: _bool(json['ok'], true),
+      ok: _bool(json['ok'] ?? data['ok'], true),
       stills: stillItems.whereType<Map>().map((item) => SavedStill.fromJson(_map(item))).toList(),
       missingCharacterIds: missingItems.map((item) => item.toString()).toList(),
-      message: _string(json['message'] ?? json['error'] ?? json['status']),
+      message: _string(
+        json['message'] ?? json['error'] ?? json['status'] ?? data['message'],
+      ),
       raw: Map<String, dynamic>.from(json),
     );
   }
@@ -264,7 +333,18 @@ class AnimationCharacter {
   });
 
   factory AnimationCharacter.fromJson(Map<String, dynamic> json) {
-    final curveItems = _list(json['mouth_curve'] ?? json['mouthCurve'] ?? json['mouth']);
+    final rawCurve = json['mouth_curve'] ?? json['mouthCurve'] ?? json['mouth'];
+    final curveMap = _map(rawCurve);
+    final curveItems = rawCurve is List
+        ? rawCurve
+        : _list(
+            curveMap['keyframes'] ??
+                curveMap['points'] ??
+                curveMap['frames'],
+          );
+    if (curveItems.any((item) => item is! Map)) {
+      throw const FormatException('Animation contains an invalid mouth curve.');
+    }
     final points = curveItems.whereType<Map>().map((item) => MouthPoint.fromJson(_map(item))).toList()
       ..sort((a, b) => a.t.compareTo(b.t));
     return AnimationCharacter(
@@ -327,11 +407,17 @@ class AnimationManifest {
   });
 
   factory AnimationManifest.fromJson(Map<String, dynamic> json) {
-    final characterItems = _list(json['characters']);
-    final fps = _int(json['fps'], 24);
+    final data = _map(json['data']);
+    final characterItems = _list(json['characters'] ?? data['characters']);
+    if (characterItems.any((item) => item is! Map)) {
+      throw const FormatException('Animation contains an invalid character.');
+    }
+    final fps = _int(json['fps'] ?? data['fps'], 24);
     return AnimationManifest(
-      jobId: _string(json['job_id'] ?? json['id']),
-      durationSeconds: _double(json['duration_seconds'] ?? json['duration']),
+      jobId: _string(json['job_id'] ?? json['id'] ?? data['job_id'] ?? data['id']),
+      durationSeconds: _double(
+        json['duration_seconds'] ?? json['duration'] ?? data['duration_seconds'] ?? data['duration'],
+      ),
       fps: fps > 0 ? fps : 24,
       bodyAnimationMode: _string(json['body_animation_mode']),
       lipSyncMode: _string(json['lip_sync_mode']),
@@ -350,6 +436,7 @@ class RenderManifest {
   final bool ready;
   final List<dynamic> unassignedSegments;
   final Map<String, dynamic> output;
+  final Map<String, dynamic> audioMetadata;
   final List<CartoonCharacter> characters;
   final Map<String, dynamic> timeline;
   final Map<String, dynamic> raw;
@@ -359,20 +446,37 @@ class RenderManifest {
     required this.ready,
     this.unassignedSegments = const [],
     this.output = const {},
+    this.audioMetadata = const {},
     this.characters = const [],
     this.timeline = const {},
     this.raw = const {},
   });
 
   factory RenderManifest.fromJson(Map<String, dynamic> json) {
-    final characterItems = _list(json['characters']);
+    final data = _map(json['data']);
+    final characterItems = _list(json['characters'] ?? data['characters']);
+    if (characterItems.any((item) => item is! Map)) {
+      throw const FormatException('Render manifest contains an invalid character.');
+    }
     return RenderManifest(
-      jobId: _string(json['job_id'] ?? json['id']),
-      ready: _bool(json['ready']),
-      unassignedSegments: _list(json['unassigned_segments']),
-      output: _map(json['output']),
+      jobId: _string(json['job_id'] ?? json['id'] ?? data['job_id'] ?? data['id']),
+      ready: _bool(json['ready'] ?? data['ready']),
+      unassignedSegments: _list(
+        json['unassigned_segments'] ?? data['unassigned_segments'],
+      ),
+      output: _map(json['output'] ?? data['output']),
+      audioMetadata: _map(
+        json['audio'] ??
+            json['audio_metadata'] ??
+            json['audioMetadata'] ??
+            data['audio'] ??
+            data['audio_metadata'] ??
+            data['audioMetadata'],
+      ),
       characters: characterItems.whereType<Map>().map((item) => CartoonCharacter.fromJson(_map(item))).toList(),
-      timeline: _map(json['timeline']),
+      timeline: (json['timeline'] ?? data['timeline']) is List
+          ? {'segments': json['timeline'] ?? data['timeline']}
+          : _map(json['timeline'] ?? data['timeline']),
       raw: Map<String, dynamic>.from(json),
     );
   }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
@@ -44,6 +45,7 @@ class CartoonPipelineService {
     File? workingAudio;
     File? generatedAudio;
     File? temporaryWav;
+    final temporaryImages = <File>[];
     SpeakerDiarizationService? diarization;
     double? originalAudioDuration;
     List<Map<String, dynamic>>? detectedSpeakers;
@@ -213,22 +215,6 @@ class CartoonPipelineService {
         audioForRender = workingAudio;
       }
 
-      _progress(onProgress, 'Ana karɓar animation data...', 0.38);
-
-      final animationResponse = await api.getAnimation(jobId);
-      final animation = AnimationManifest.fromJson(animationResponse);
-
-      _checkJobId(jobId, animation.jobId, 'animation');
-
-      if (animation.characters.isEmpty) {
-        throw Exception('Worker bai dawo da character animation data ba.');
-      }
-
-      _checkUniqueIds(
-        animation.characters.map((item) => item.characterId),
-        'animation',
-      );
-
       _progress(onProgress, 'Ana karɓar dialogue timeline...', 0.42);
 
       final timelineResponse = await api.getTimeline(jobId);
@@ -239,6 +225,10 @@ class CartoonPipelineService {
 
       if (segments.isEmpty) {
         throw Exception('Ba a samu dialogue segments daga backend ba.');
+      }
+      if (workingAudio == null &&
+          segments.any((segment) => segment.speakerId.trim().isEmpty)) {
+        throw Exception('Akwai dialogue segment mara speaker ID.');
       }
 
       final speakerRoles = workingAudio == null
@@ -286,6 +276,18 @@ class CartoonPipelineService {
 
       _checkJobId(jobId, _responseJobId(speakerResponse), 'speakers');
 
+      _progress(onProgress, 'Ana karɓar animation bayan speaker assignment...', 0.51);
+      final animationResponse = await api.getAnimation(jobId);
+      final animation = AnimationManifest.fromJson(animationResponse);
+      _checkJobId(jobId, animation.jobId, 'animation');
+      if (animation.characters.isEmpty) {
+        throw Exception('Worker bai dawo da character animation data ba.');
+      }
+      _checkUniqueIds(
+        animation.characters.map((item) => item.characterId),
+        'animation',
+      );
+
       _progress(onProgress, 'Ana samar da character images...', 0.54);
 
       final stillsById = <String, SavedStill>{};
@@ -299,11 +301,19 @@ class CartoonPipelineService {
         _checkJobId(jobId, _responseJobId(response), 'stills');
 
         final result = StillsResult.fromJson(response);
+        if (!result.ok) {
+          throw Exception(
+            result.message.isEmpty
+                ? 'Worker could not generate character stills.'
+                : result.message,
+          );
+        }
 
         for (final still in result.stills) {
-          if (still.characterId.isNotEmpty) {
-            stillsById[still.characterId] = still;
+          if (still.characterId.isEmpty) {
+            throw Exception('Worker returned a character still without an ID.');
           }
+          stillsById[still.characterId] = still;
         }
 
         final missing = result.missingCharacterIds;
@@ -363,11 +373,49 @@ class CartoonPipelineService {
       if (manifest.characters.isEmpty) {
         throw Exception('Render manifest bai dawo da characters ba.');
       }
+      if (manifest.timeline.isEmpty) {
+        throw Exception('Render manifest bai ƙunshi timeline data ba.');
+      }
+      if (manifest.jobId.isEmpty) {
+        throw Exception('Render manifest bai ƙunshi job_id ba.');
+      }
 
       _checkUniqueIds(
         manifest.characters.map((item) => item.id),
         'render-manifest',
       );
+      final characterRoles = <String, String>{};
+      for (final character in manifest.characters) {
+        final animationCharacter = _findAnimationCharacter(
+          animation.characters,
+          character.id,
+        );
+        final speakerId = character.speakerId.isNotEmpty
+            ? character.speakerId
+            : animationCharacter?.speakerId ?? '';
+        final role = _characterSpeakerRole(
+          character,
+          speakerId,
+          speakerRoles,
+        );
+        if (role.isNotEmpty) {
+          if (characterRoles.containsKey(role)) {
+            throw Exception(
+              'Render manifest assigns speaker role $role to multiple characters.',
+            );
+          }
+          characterRoles[role] = character.id;
+        }
+      }
+      final missingRoles = speakerRoles.values
+          .where((role) => !characterRoles.containsKey(role))
+          .toSet();
+      if (missingRoles.isNotEmpty) {
+        throw Exception(
+          'Render manifest has no character for assigned speaker roles: '
+          '${missingRoles.join(', ')}.',
+        );
+      }
 
       final renderCharacters = <Map<String, dynamic>>[];
 
@@ -390,6 +438,7 @@ class CartoonPipelineService {
           character: character,
           still: still,
           directory: directory.path,
+          temporaryFiles: temporaryImages,
         );
 
         if (imagePath.isEmpty) {
@@ -400,9 +449,11 @@ class CartoonPipelineService {
             ? character.speakerId
             : animationCharacter?.speakerId ?? '';
 
-        final speakerRole = character.speakerRole.isNotEmpty
-            ? character.speakerRole
-            : speakerRoles[speakerId] ?? '';
+        final speakerRole = _characterSpeakerRole(
+          character,
+          speakerId,
+          speakerRoles,
+        );
 
         final speakingRanges = workingAudio == null
             ? <Map<String, dynamic>>[]
@@ -436,6 +487,7 @@ class CartoonPipelineService {
               <String, dynamic>{},
           'raw': animationCharacter?.raw ?? <String, dynamic>{},
           'speakingRanges': speakingRanges,
+          'mouthPosition': _mouthPosition(character, animationCharacter),
         });
 
         _progress(
@@ -509,7 +561,12 @@ class CartoonPipelineService {
       diarization?.release();
       await api.close();
 
-      for (final file in [workingAudio, generatedAudio, temporaryWav]) {
+      for (final file in [
+        workingAudio,
+        generatedAudio,
+        temporaryWav,
+        ...temporaryImages,
+      ]) {
         if (file != null) {
           try {
             await file.delete();
@@ -713,6 +770,14 @@ class CartoonPipelineService {
     if (ranges.isEmpty) {
       throw Exception('Speaker diarization returned invalid speech ranges.');
     }
+    final detectedIds = ranges
+        .map((range) => range['speaker_id'] as String)
+        .toSet();
+    if (detectedIds.length > 3) {
+      throw Exception(
+        'Diarization detected ${detectedIds.length} speakers; only 1-3 are supported.',
+      );
+    }
 
     final stableIds = <String>{};
     final ordered = List<CartoonSegment>.from(segments)
@@ -784,21 +849,13 @@ class CartoonPipelineService {
     CartoonSegment segment,
     List<Map<String, dynamic>> ranges,
   ) {
-    Map<String, dynamic>? best;
-    var bestOverlap = 0.0;
-    for (final range in ranges) {
-      final start = range['start'] as double;
-      final end = range['end'] as double;
-      final overlap =
-          ((segment.end < end ? segment.end : end) -
-                  (segment.start > start ? segment.start : start))
-              .clamp(0.0, double.infinity);
-      if (overlap > bestOverlap) {
-        bestOverlap = overlap;
-        best = range;
-      }
-    }
-    return bestOverlap >= 0.05 ? best : null;
+    final speakerId = SpeakerDiarizationService.speakerForInterval(
+      start: segment.start,
+      end: segment.end,
+      ranges: ranges,
+    );
+    if (speakerId == null) return null;
+    return {'speaker_id': speakerId};
   }
 
   double _doubleDiarization(dynamic value) {
@@ -807,10 +864,16 @@ class CartoonPipelineService {
   }
 
   List<Map<String, dynamic>> _extractScenes(Map<String, dynamic> manifest) {
+    final data = manifest['data'] is Map
+        ? Map<String, dynamic>.from(manifest['data'] as Map)
+        : const <String, dynamic>{};
     final raw =
         manifest['scenes'] ??
         manifest['scene_timeline'] ??
-        manifest['backgrounds'];
+        manifest['backgrounds'] ??
+        data['scenes'] ??
+        data['scene_timeline'] ??
+        data['backgrounds'];
     if (raw is List) {
       return raw
           .whereType<Map>()
@@ -829,10 +892,16 @@ class CartoonPipelineService {
   List<Map<String, dynamic>> _extractBackgrounds(
     Map<String, dynamic> manifest,
   ) {
+    final data = manifest['data'] is Map
+        ? Map<String, dynamic>.from(manifest['data'] as Map)
+        : const <String, dynamic>{};
     final raw =
         manifest['backgrounds'] ??
         manifest['background_images'] ??
-        manifest['scenes'];
+        manifest['scenes'] ??
+        data['backgrounds'] ??
+        data['background_images'] ??
+        data['scenes'];
     if (raw is List) {
       return raw
           .whereType<Map>()
@@ -859,6 +928,7 @@ class CartoonPipelineService {
     required CartoonCharacter character,
     required SavedStill? still,
     required String directory,
+    required List<File> temporaryFiles,
   }) async {
     final localPaths = [character.imagePath, still?.localPath ?? ''];
 
@@ -866,6 +936,24 @@ class CartoonPipelineService {
       if (path.isNotEmpty && await File(path).exists()) {
         return path;
       }
+    }
+
+    final imageBase64 = still?.imageBase64.isNotEmpty == true
+        ? still!.imageBase64
+        : character.imageBase64;
+    if (imageBase64.isNotEmpty) {
+      final encoded = imageBase64.contains(',')
+          ? imageBase64.substring(imageBase64.indexOf(',') + 1)
+          : imageBase64;
+      final bytes = base64Decode(encoded);
+      if (bytes.isEmpty) {
+        throw Exception('Worker returned an empty image for ${character.id}.');
+      }
+      final safeId = character.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final file = File('$directory/mafix_character_$safeId.png');
+      await file.writeAsBytes(bytes, flush: true);
+      temporaryFiles.add(file);
+      return file.path;
     }
 
     final urls = [character.imageUrl, still?.imageUrl ?? ''];
@@ -888,11 +976,41 @@ class CartoonPipelineService {
       final file = File('$directory/mafix_character_$safeId.png');
 
       await file.writeAsBytes(bytes, flush: true);
+      temporaryFiles.add(file);
 
       return file.path;
     }
 
     return '';
+  }
+
+  Map<String, dynamic> _mouthPosition(
+    CartoonCharacter character,
+    AnimationCharacter? animation,
+  ) {
+    final source = animation?.raw ?? const <String, dynamic>{};
+    final value = source['mouth_position'] ??
+        source['mouthPosition'] ??
+        source['face'] ??
+        character.raw['mouth_position'] ??
+        character.raw['mouthPosition'] ??
+        character.raw['face'];
+    if (value is Map) {
+      final mouth = value['mouth'];
+      if (mouth is Map) return Map<String, dynamic>.from(mouth);
+      return Map<String, dynamic>.from(value);
+    }
+    return const <String, dynamic>{};
+  }
+
+  String _characterSpeakerRole(
+    CartoonCharacter character,
+    String speakerId,
+    Map<String, String> speakerRoles,
+  ) {
+    if (character.speakerRole.isNotEmpty) return character.speakerRole;
+    return speakerRoles[speakerId] ??
+        (speakerRoles.values.contains(speakerId) ? speakerId : '');
   }
 
   AnimationCharacter? _findAnimationCharacter(
@@ -907,7 +1025,15 @@ class CartoonPipelineService {
   }
 
   String? _responseJobId(Map<String, dynamic> response) {
-    final value = response['job_id'] ?? response['jobId'] ?? response['id'];
+    final data = response['data'] is Map
+        ? Map<String, dynamic>.from(response['data'] as Map)
+        : const <String, dynamic>{};
+    final value = response['job_id'] ??
+        response['jobId'] ??
+        response['id'] ??
+        data['job_id'] ??
+        data['jobId'] ??
+        data['id'];
 
     return value?.toString();
   }

@@ -191,6 +191,15 @@ class CartoonApi {
     if (validationError != null) {
       throw Exception(validationError);
     }
+    if (audioFile != null &&
+        audioMimeType != null &&
+        audioMimeType != AudioFormatPolicy.mimeTypeFor(fileName!)) {
+      throw ArgumentError.value(
+        audioMimeType,
+        'audioMimeType',
+        'MIME type does not match the selected audio extension.',
+      );
+    }
 
     final request = http.MultipartRequest(
       'POST',
@@ -211,9 +220,7 @@ class CartoonApi {
           'audio',
           audioFile.path,
           filename: fileName,
-          contentType: MediaType.parse(
-            audioMimeType ?? AudioFormatPolicy.mimeTypeFor(fileName!),
-          ),
+          contentType: MediaType.parse(AudioFormatPolicy.mimeTypeFor(fileName!)),
         ),
       );
     }
@@ -357,7 +364,9 @@ class CartoonApi {
     final response = await _client
         .get(
           uri,
-          headers: _headers,
+          headers: uri.host == Uri.parse(baseUrl).host
+              ? _headers
+              : const {'Accept': 'image/*'},
         )
         .timeout(const Duration(minutes: 2));
 

@@ -12,10 +12,12 @@ import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.Surface
 import java.io.File
@@ -25,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.abs
+import kotlin.math.ceil
 
 class CartoonRenderer(private val context: Context) {
 
@@ -62,17 +65,21 @@ class CartoonRenderer(private val context: Context) {
         }
 
         val sourceDuration = getAudioDuration(originalAudioPath)
-        require(sourceDuration >= 1.0) {
-            "Audio duration is too short"
+        require(sourceDuration > 0) {
+            "Audio duration could not be determined"
         }
 
         var convertedAudio: File? = null
+        var renderedOutput: File? = null
+        var renderComplete = false
 
         val originalMime = getAudioMime(originalAudioPath)
         val audioPath = when (originalMime) {
             AAC_MIME -> originalAudioPath
 
             MP3_MIME,
+            "audio/aac",
+            "audio/aac-adts",
             "audio/mp4",
             "audio/opus",
             "audio/amr-wb",
@@ -107,6 +114,7 @@ class CartoonRenderer(private val context: Context) {
                 context.cacheDir,
                 "mafix_${System.currentTimeMillis()}.mp4"
             )
+            renderedOutput = output
 
             val bitmaps = loadCharacters(characters)
 
@@ -136,9 +144,13 @@ class CartoonRenderer(private val context: Context) {
 
             validateFinalMp4(output, sourceDuration)
 
+            renderComplete = true
             return output.absolutePath
         } finally {
             convertedAudio?.delete()
+            if (!renderComplete) renderedOutput?.delete()
+            backgroundCache.values.forEach { if (!it.isRecycled) it.recycle() }
+            backgroundCache.clear()
         }
     }
 
@@ -175,12 +187,28 @@ class CartoonRenderer(private val context: Context) {
 
                 if (!mime.startsWith("audio/")) continue
 
-                val durationUs = if (
+                var durationUs = if (
                     format.containsKey(MediaFormat.KEY_DURATION)
                 ) {
                     format.getLong(MediaFormat.KEY_DURATION)
                 } else {
                     0L
+                }
+
+                if (durationUs <= 0) {
+                    val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    val mimeType = mime.lowercase()
+                    val samplesPerPacket = if (mimeType == MP3_MIME) 1152 else 1024
+                    extractor.selectTrack(i)
+                    var lastSampleTimeUs = -1L
+                    while (extractor.sampleTime >= 0) {
+                        lastSampleTimeUs = extractor.sampleTime
+                        if (!extractor.advance()) break
+                    }
+                    if (sampleRate > 0 && lastSampleTimeUs >= 0) {
+                        durationUs = lastSampleTimeUs +
+                            samplesPerPacket * 1_000_000L / sampleRate
+                    }
                 }
 
                 require(durationUs > 0) {
@@ -209,6 +237,7 @@ class CartoonRenderer(private val context: Context) {
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var completed = false
 
         try {
             extractor.setDataSource(inputPath)
@@ -258,7 +287,7 @@ class CartoonRenderer(private val context: Context) {
                     MediaCodecInfo.CodecProfileLevel.AACObjectLC
                 )
                 setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 256 * 1024)
             }
 
             encoder = MediaCodec.createEncoderByType(AAC_MIME)
@@ -283,6 +312,8 @@ class CartoonRenderer(private val context: Context) {
             var encoderInputEnded = false
             var encoderOutputEnded = false
             var audioTrack = -1
+            var pendingPcmIndex = -1
+            var pendingPcmOffset = 0
 
             while (!encoderOutputEnded) {
                 if (cancelled.get()) {
@@ -329,65 +360,79 @@ class CartoonRenderer(private val context: Context) {
                 }
 
                 // Read decoded PCM and feed it into the AAC encoder.
-                if (!decoderOutputEnded) {
+                if (!decoderOutputEnded && pendingPcmIndex < 0) {
                     val outputIndex = decoder.dequeueOutputBuffer(
                         decoderInfo,
                         10_000
                     )
 
                     if (outputIndex >= 0) {
-                        val pcmBuffer = decoder.getOutputBuffer(outputIndex)
+                        pendingPcmIndex = outputIndex
+                        pendingPcmOffset = 0
+                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val decodedFormat = decoder.outputFormat
+                        require(
+                            decodedFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) ==
+                                sampleRate &&
+                                decodedFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) ==
+                                channels
+                        ) {
+                            "Decoded MP3 format differs from the AAC encoder format."
+                        }
+                    }
+                }
 
-                        if (decoderInfo.size > 0 && pcmBuffer != null) {
-                            val encoderInputIndex =
-                                encoder.dequeueInputBuffer(10_000)
-
-                            if (encoderInputIndex < 0) {
-                                decoder.releaseOutputBuffer(
-                                    outputIndex,
-                                    false
+                if (pendingPcmIndex >= 0) {
+                    if (decoderInfo.size == 0) {
+                        val decoderEos = decoderInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        decoder.releaseOutputBuffer(pendingPcmIndex, false)
+                        pendingPcmIndex = -1
+                        pendingPcmOffset = 0
+                        if (decoderEos) decoderOutputEnded = true
+                    } else {
+                        val encoderInputIndex = encoder.dequeueInputBuffer(0)
+                        if (encoderInputIndex >= 0) {
+                            val pcmBuffer = decoder.getOutputBuffer(pendingPcmIndex)
+                                ?: throw IllegalStateException(
+                                    "Could not access decoded MP3 audio"
                                 )
-                                continue
-                            }
-
                             val encoderInput =
                                 encoder.getInputBuffer(encoderInputIndex)
                                     ?: throw IllegalStateException(
                                         "Could not access AAC encoder input buffer"
                                     )
-
                             encoderInput.clear()
-
-                            pcmBuffer.position(decoderInfo.offset)
-                            pcmBuffer.limit(
-                                decoderInfo.offset + decoderInfo.size
-                            )
-
-                            require(
-                                decoderInfo.size <= encoderInput.remaining()
-                            ) {
-                                "Decoded audio chunk is too large for AAC encoder"
+                            val bytesPerAudioFrame = channels * 2
+                            val remainingBytes = decoderInfo.size - pendingPcmOffset
+                            val bytesToQueue = min(
+                                remainingBytes,
+                                encoderInput.remaining()
+                            ) / bytesPerAudioFrame * bytesPerAudioFrame
+                            require(bytesToQueue > 0) {
+                                "AAC encoder input buffer is too small for decoded PCM."
                             }
-
+                            pcmBuffer.position(decoderInfo.offset + pendingPcmOffset)
+                            pcmBuffer.limit(decoderInfo.offset + pendingPcmOffset + bytesToQueue)
+                            val sampleOffset = pendingPcmOffset / bytesPerAudioFrame
                             encoderInput.put(pcmBuffer)
-
                             encoder.queueInputBuffer(
                                 encoderInputIndex,
                                 0,
-                                decoderInfo.size,
-                                decoderInfo.presentationTimeUs,
+                                bytesToQueue,
+                                decoderInfo.presentationTimeUs +
+                                    sampleOffset * 1_000_000L / sampleRate,
                                 0
                             )
-                        }
-
-                        val decoderEos =
-                            decoderInfo.flags and
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-
-                        decoder.releaseOutputBuffer(outputIndex, false)
-
-                        if (decoderEos) {
-                            decoderOutputEnded = true
+                            pendingPcmOffset += bytesToQueue
+                            if (pendingPcmOffset >= decoderInfo.size) {
+                                val decoderEos = decoderInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                                decoder.releaseOutputBuffer(pendingPcmIndex, false)
+                                pendingPcmIndex = -1
+                                pendingPcmOffset = 0
+                                if (decoderEos) decoderOutputEnded = true
+                            }
                         }
                     }
                 }
@@ -473,6 +518,7 @@ class CartoonRenderer(private val context: Context) {
             check(muxerStarted) {
                 "AAC conversion did not produce an audio track"
             }
+            completed = true
         } finally {
             try {
                 decoder?.stop()
@@ -508,6 +554,7 @@ class CartoonRenderer(private val context: Context) {
                 extractor.release()
             } catch (_: Exception) {
             }
+            if (!completed) output.delete()
         }
     }
 
@@ -523,6 +570,7 @@ class CartoonRenderer(private val context: Context) {
         var hasVideo = false
         var hasAudio = false
         var finalAudioDurationUs = 0L
+        var finalVideoDurationUs = 0L
 
         try {
             extractor.setDataSource(file.absolutePath)
@@ -531,7 +579,13 @@ class CartoonRenderer(private val context: Context) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
 
-                if (mime.startsWith("video/")) hasVideo = true
+                if (mime.startsWith("video/")) {
+                    hasVideo = true
+                    if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                        finalVideoDurationUs =
+                            format.getLong(MediaFormat.KEY_DURATION)
+                    }
+                }
                 if (mime.startsWith("audio/")) {
                     hasAudio = true
                     if (format.containsKey(MediaFormat.KEY_DURATION)) {
@@ -549,13 +603,38 @@ class CartoonRenderer(private val context: Context) {
         require(finalAudioDurationUs > 0) {
             "Final MP4 audio duration is invalid"
         }
+        require(finalVideoDurationUs > 0) {
+            "Final MP4 video duration is invalid"
+        }
 
-        val differenceUs =
-            abs(finalAudioDurationUs -
-                (sourceDurationSeconds * 1_000_000.0).toLong())
+        val sourceDurationUs = (sourceDurationSeconds * 1_000_000.0).toLong()
+        val frameToleranceUs = 1_000_000L / FPS
+        val audioDifferenceUs = abs(finalAudioDurationUs - sourceDurationUs)
+        val videoDifferenceUs = abs(finalVideoDurationUs - sourceDurationUs)
 
-        require(differenceUs <= 350_000) {
-            "Final MP4 audio duration differs from original by more than 350 ms"
+        require(audioDifferenceUs <= 100_000L) {
+            "Final MP4 audio is truncated or differs from the original audio duration by more than 100 ms."
+        }
+        require(videoDifferenceUs <= frameToleranceUs) {
+            "Final MP4 video ends more than one 24 FPS frame away from the original audio duration."
+        }
+
+        val retriever = MediaMetadataRetriever()
+        val containerDurationUs: Long
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            containerDurationUs = durationMs * 1_000L
+        } finally {
+            retriever.release()
+        }
+        require(containerDurationUs > 0) {
+            "Final MP4 container duration is invalid."
+        }
+        require(abs(containerDurationUs - sourceDurationUs) <= frameToleranceUs) {
+            "Final MP4 container duration differs from the original audio by more than one 24 FPS frame."
         }
     }
 
@@ -565,24 +644,29 @@ class CartoonRenderer(private val context: Context) {
         val result = mutableMapOf<String, Bitmap>()
 
         for (item in characters) {
-            val data = item as? Map<*, *> ?: continue
+            val data = item as? Map<*, *>
+                ?: throw IllegalArgumentException("Invalid render character data.")
 
             val id = (
                 data["characterId"]
                     ?: data["character_id"]
                     ?: data["id"]
-                )?.toString() ?: continue
+                )?.toString()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Render character ID is missing.")
 
             val path = (
                 data["imagePath"] ?: data["image_path"]
-                )?.toString() ?: continue
+                )?.toString()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Image path is missing for character $id.")
 
             val file = File(path)
-            if (!file.exists()) continue
-
-            BitmapFactory.decodeFile(path)?.let {
-                result[id] = it
+            require(file.exists() && file.length() > 0) {
+                "Character image for $id is missing or empty."
             }
+
+            require(!result.containsKey(id)) { "Duplicate render character ID: $id." }
+            result[id] = BitmapFactory.decodeFile(path)
+                ?: throw IllegalArgumentException("Character image for $id could not be decoded.")
         }
 
         return result
@@ -666,7 +750,8 @@ class CartoonRenderer(private val context: Context) {
             val audioTrack = muxer.addTrack(audioFormat)
 
             val bufferInfo = MediaCodec.BufferInfo()
-            val frameCount = max(1, (duration * FPS).toInt())
+            val frameCount = max(1, ceil(duration * FPS).toInt())
+            val frameClockStartNs = SystemClock.elapsedRealtimeNanos()
 
             var videoTrack = -1
             var frameIndex = 0
@@ -679,6 +764,9 @@ class CartoonRenderer(private val context: Context) {
                 }
 
                 if (frameIndex < frameCount) {
+                    awaitFrameTime(
+                        frameClockStartNs + frameIndex * 1_000_000_000L / FPS
+                    )
                     val canvas = surface.lockCanvas(null)
 
                     try {
@@ -775,7 +863,6 @@ class CartoonRenderer(private val context: Context) {
                 extractor = extractor,
                 muxer = muxer,
                 audioTrack = audioTrack,
-                durationUs = (duration * 1_000_000).toLong(),
                 onProgress = onProgress
             )
 
@@ -820,7 +907,6 @@ class CartoonRenderer(private val context: Context) {
         extractor: MediaExtractor,
         muxer: MediaMuxer,
         audioTrack: Int,
-        durationUs: Long,
         onProgress: (Double) -> Unit
     ) {
         val buffer = ByteBuffer.allocate(1024 * 1024)
@@ -837,7 +923,7 @@ class CartoonRenderer(private val context: Context) {
             if (size < 0) break
 
             val timeUs = extractor.sampleTime
-            if (timeUs < 0 || timeUs > durationUs) break
+            if (timeUs < 0) break
 
             info.set(
                 0,
@@ -859,6 +945,17 @@ class CartoonRenderer(private val context: Context) {
 
             onProgress(0.90)
         }
+    }
+
+    private fun awaitFrameTime(targetNanos: Long) {
+        while (!cancelled.get()) {
+            val remaining = targetNanos - SystemClock.elapsedRealtimeNanos()
+            if (remaining <= 0) return
+            val millis = remaining / 1_000_000L
+            val nanos = (remaining % 1_000_000L).toInt()
+            Thread.sleep(millis, nanos)
+        }
+        throw InterruptedException("Rendering cancelled")
     }
 
     private fun drawSceneBackground(
@@ -963,32 +1060,33 @@ class CartoonRenderer(private val context: Context) {
 
             if (bitmap != null) {
                 val speaking = isSpeaking(data, seconds)
-                val mouthOpen = isMouthOpen(data, seconds)
-                val idleScale = if (speaking && mouthOpen == true) 0.985f else 1f
-                val idleOffset =
-                    kotlin.math.sin(seconds * 2.2 + index * 0.8).toFloat() *
-                    if (speaking) 2f else 4f
+                val mouthState = MouthStateSelector.select(
+                    character = data,
+                    seconds = seconds,
+                    isSpeaking = speaking
+                )
                 val scale = min(
                     maxCharacterWidth / bitmap.width,
                     650f / bitmap.height
-                ) * idleScale
+                )
 
                 val width = bitmap.width * scale
                 val height = bitmap.height * scale
-
-                canvas.drawBitmap(
-                    bitmap,
-                    null,
-                    RectF(
-                        centerX - width / 2f,
-                        baseY - height + idleOffset,
-                        centerX + width / 2f,
-                        baseY + idleOffset
-                    ),
-                    paint
+                val destination = RectF(
+                    centerX - width / 2f,
+                    baseY - height,
+                    centerX + width / 2f,
+                    baseY
+                )
+                canvas.drawBitmap(bitmap, null, destination, paint)
+                drawMouth(
+                    canvas = canvas,
+                    bitmap = bitmap,
+                    destination = destination,
+                    character = data,
+                    state = mouthState
                 )
             }
-
         }
     }
 
@@ -1013,53 +1111,107 @@ class CartoonRenderer(private val context: Context) {
         }
     }
 
-    private fun isMouthOpen(
+    private fun drawMouth(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        destination: RectF,
         character: Map<*, *>,
-        seconds: Double
-    ): Boolean? {
-        val curve = (
-            character["mouthCurve"]
-                ?: character["mouth_curve"]
-                ?: character["mouth"]
-            ) as? List<*> ?: return null
-
-        val points = curve.mapNotNull { item ->
-            val point = item as? Map<*, *> ?: return@mapNotNull null
-
-            val timeValue = (
-                point["t"]
-                    ?: point["time"]
-                    ?: point["timestamp"]
-                )
-
-            val time = when (timeValue) {
-                is Number -> timeValue.toDouble()
-                is String -> timeValue.toDoubleOrNull()
+        state: MouthShape
+    ) {
+        val metadata = (
+            character["mouthPosition"] ?: character["mouth_position"]
+        ) as? Map<*, *>
+        val aspectRatio = bitmap.height.toFloat() / bitmap.width.toFloat()
+        val fallbackY = when {
+            aspectRatio >= 1.6f -> 0.20f
+            aspectRatio >= 1.0f -> 0.32f
+            else -> 0.48f
+        }
+        fun normalized(vararg keys: String, fallback: Float): Float {
+            val value = keys.firstNotNullOfOrNull { key -> metadata?.get(key) }
+            val parsed = when (value) {
+                is Number -> value.toFloat()
+                is String -> value.toFloatOrNull()
                 else -> null
-            } ?: return@mapNotNull null
-
-            val state = (
-                point["state"]
-                    ?: point["mouth"]
-                    ?: point["shape"]
-                )?.toString() ?: return@mapNotNull null
-
-            Pair(time, state.lowercase().trim())
-        }.sortedBy { it.first }
-
-        val current = points.lastOrNull {
-            it.first <= seconds
-        } ?: points.firstOrNull() ?: return null
-
-        return when (current.second) {
-            "open", "wide", "talk", "talking",
-            "speaking", "ah", "aa", "oh", "o",
-            "e", "i", "mouth_open", "1" -> true
-
-            "closed", "close", "rest", "neutral",
-            "silent", "silence", "mouth_closed", "0" -> false
-
-            else -> null
+            } ?: fallback
+            return parsed.coerceIn(0.02f, 0.98f)
+        }
+        val centerX = normalized("center_x", "centerX", "x", fallback = 0.5f)
+        val centerY = normalized("center_y", "centerY", "y", fallback = fallbackY)
+        val widthFraction = normalized("width", "w", fallback = 0.16f)
+            .coerceIn(0.04f, 0.35f)
+        val heightFraction = normalized("height", "h", fallback = 0.055f)
+            .coerceIn(0.015f, 0.18f)
+        val mouthWidth = destination.width() * widthFraction *
+            if (state == MouthShape.WIDE) 1.3f else 1f
+        val mouthHeight = destination.height() * heightFraction *
+            if (state == MouthShape.WIDE) 1.15f else 1f
+        val x = destination.left + destination.width() * centerX
+        val y = destination.top + destination.height() * centerY
+        val bounds = RectF(
+            x - mouthWidth / 2f,
+            y - mouthHeight / 2f,
+            x + mouthWidth / 2f,
+            y + mouthHeight / 2f
+        )
+        val sourceX = (centerX * (bitmap.width - 1)).toInt()
+            .coerceIn(0, bitmap.width - 1)
+        val sourceY = (centerY * (bitmap.height - 1)).toInt()
+            .coerceIn(0, bitmap.height - 1)
+        val sampleY = (sourceY - max(1, (mouthHeight / destination.height() * bitmap.height * 1.5f).toInt()))
+            .coerceIn(0, bitmap.height - 1)
+        val sampleRadius = max(1, (mouthWidth / destination.width() * bitmap.width * 0.65f).toInt())
+        val leftColor = bitmap.getPixel((sourceX - sampleRadius).coerceAtLeast(0), sampleY)
+        val rightColor = bitmap.getPixel((sourceX + sampleRadius).coerceAtMost(bitmap.width - 1), sampleY)
+        val skinColor = Color.rgb(
+            (Color.red(leftColor) + Color.red(rightColor)) / 2,
+            (Color.green(leftColor) + Color.green(rightColor)) / 2,
+            (Color.blue(leftColor) + Color.blue(rightColor)) / 2
+        )
+        val patchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = skinColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawOval(
+            RectF(
+                bounds.left - mouthWidth * 0.08f,
+                bounds.top - mouthHeight * 0.3f,
+                bounds.right + mouthWidth * 0.08f,
+                bounds.bottom + mouthHeight * 0.3f
+            ),
+            patchPaint
+        )
+        val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(67, 25, 34)
+            style = Paint.Style.FILL
+        }
+        if (state != MouthShape.CLOSED) {
+            canvas.drawOval(bounds, mouthPaint)
+            mouthPaint.color = Color.rgb(190, 62, 79)
+            canvas.drawOval(
+                RectF(
+                    bounds.left + mouthWidth * 0.18f,
+                    bounds.centerY() + mouthHeight * 0.12f,
+                    bounds.right - mouthWidth * 0.18f,
+                    bounds.bottom - mouthHeight * 0.12f
+                ),
+                mouthPaint
+            )
+        } else {
+            val path = android.graphics.Path().apply {
+                moveTo(bounds.left, bounds.centerY())
+                quadTo(
+                    bounds.centerX(),
+                    bounds.bottom,
+                    bounds.right,
+                    bounds.centerY()
+                )
+            }
+            mouthPaint.color = Color.rgb(67, 25, 34)
+            mouthPaint.style = Paint.Style.STROKE
+            mouthPaint.strokeWidth = max(2f, mouthHeight * 0.18f)
+            mouthPaint.strokeCap = Paint.Cap.ROUND
+            canvas.drawPath(path, mouthPaint)
         }
     }
 
@@ -1133,5 +1285,70 @@ class CartoonRenderer(private val context: Context) {
         source.copyTo(destination, overwrite = true)
 
         return destination.absolutePath
+    }
+}
+
+internal enum class MouthShape {
+    CLOSED,
+    OPEN,
+    WIDE,
+    TALK
+}
+
+internal object MouthStateSelector {
+    fun select(
+        character: Map<*, *>,
+        seconds: Double,
+        isSpeaking: Boolean
+    ): MouthShape {
+        if (!isSpeaking || !seconds.isFinite()) return MouthShape.CLOSED
+
+        val rawCurve = character["mouthCurve"]
+            ?: character["mouth_curve"]
+            ?: character["mouth"]
+        val curve = when (rawCurve) {
+            is List<*> -> rawCurve
+            is Map<*, *> -> rawCurve["keyframes"] as? List<*>
+                ?: rawCurve["points"] as? List<*>
+                ?: rawCurve["frames"] as? List<*>
+            else -> null
+        }
+        val points = curve.orEmpty().mapNotNull { item ->
+            val point = item as? Map<*, *> ?: return@mapNotNull null
+            val time = number(point["t"] ?: point["time"] ?: point["timestamp"])
+                ?: return@mapNotNull null
+            val state = (
+                point["state"] ?: point["mouth"] ?: point["shape"]
+            )?.toString()?.trim()?.lowercase() ?: return@mapNotNull null
+            time to state
+        }.sortedBy { it.first }
+        val selected = points.lastOrNull { it.first <= seconds }
+        if (points.isNotEmpty() && selected == null) return MouthShape.CLOSED
+        if (selected != null) {
+            return when (selected.second) {
+                "wide" -> MouthShape.WIDE
+                "open", "ah", "aa", "oh", "o", "e", "i",
+                "mouth_open", "1" -> MouthShape.OPEN
+                "talk", "talking", "speaking" -> MouthShape.TALK
+                "closed", "close", "rest", "neutral", "silent",
+                "silence", "mouth_closed", "0" -> MouthShape.CLOSED
+                else -> fallback(seconds)
+            }
+        }
+        return fallback(seconds)
+    }
+
+    private fun fallback(seconds: Double): MouthShape {
+        return if ((seconds * 4.0).toInt() % 3 == 0) {
+            MouthShape.CLOSED
+        } else {
+            MouthShape.TALK
+        }
+    }
+
+    private fun number(value: Any?): Double? = when (value) {
+        is Number -> value.toDouble().takeIf { it.isFinite() }
+        is String -> value.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
     }
 }

@@ -101,16 +101,65 @@ class SpeakerDiarizationService {
     final ids = <String>{};
     for (final range in ordered) {
       ids.add(range['speaker_id'] as String);
-      if (ids.length == 3) break;
     }
     if (ids.isEmpty) return const {};
     if (ids.length > 3) {
-      throw StateError('Diarization found more than 3 speakers.');
+      throw StateError(
+        'Diarization found ${ids.length} speakers; only 1-3 are supported.',
+      );
     }
 
     const roles = ['husband', 'wife', 'char_husband'];
     final stable = ids.toList();
     return {for (var i = 0; i < stable.length; i++) stable[i]: roles[i]};
+  }
+
+  /// Selects the diarized speaker with the greatest temporal overlap.
+  /// An exact overlap tie is ambiguous and deliberately returns null.
+  static String? speakerForInterval({
+    required double start,
+    required double end,
+    required List<Map<String, dynamic>> ranges,
+    double minimumOverlapSeconds = 0.05,
+  }) {
+    if (!start.isFinite || !end.isFinite || start < 0 || end <= start) {
+      return null;
+    }
+
+    final overlapBySpeaker = <String, double>{};
+    for (final range in ranges) {
+      final rangeStart = _number(range['start']);
+      final rangeEnd = _number(range['end']);
+      final id = (range['speaker_id'] ?? range['speakerId'])?.toString() ?? '';
+      if (id.isEmpty || !rangeStart.isFinite || !rangeEnd.isFinite ||
+          rangeStart < 0 || rangeEnd <= rangeStart) {
+        continue;
+      }
+      final overlap = (end < rangeEnd ? end : rangeEnd) -
+          (start > rangeStart ? start : rangeStart);
+      if (overlap > 0) {
+        overlapBySpeaker.update(
+          id,
+          (current) => current + overlap,
+          ifAbsent: () => overlap,
+        );
+      }
+    }
+
+    if (overlapBySpeaker.isEmpty) return null;
+    final ranked = overlapBySpeaker.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    if (ranked.first.value < minimumOverlapSeconds) return null;
+    if (ranked.length > 1 &&
+        (ranked.first.value - ranked[1].value).abs() < 0.001) {
+      return null;
+    }
+    return ranked.first.key;
+  }
+
+  static double _number(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? double.nan;
   }
 
   /// Releases the native Sherpa-ONNX handle. Safe to call more than once.

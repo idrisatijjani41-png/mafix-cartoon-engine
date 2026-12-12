@@ -123,14 +123,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // FIX: Android now opens all files.
-  // MP3, M4A and AAC are checked after selection.
   Future<void> _pickAudio() async {
     if (_busy || !_audioEnabled) return;
 
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.any,
+        type: FileType.custom,
+        allowedExtensions: const ['mp3', 'm4a', 'aac'],
         allowMultiple: false,
         withData: true,
       );
@@ -146,6 +145,11 @@ class _HomeScreenState extends State<HomeScreen> {
         _showMessage(
           'A saka MP3, M4A ko AAC audio kawai.',
         );
+        return;
+      }
+
+      if (selected.size > AudioFormatPolicy.maxAudioBytes) {
+        _showMessage('Audio ya wuce 12 MB.');
         return;
       }
 

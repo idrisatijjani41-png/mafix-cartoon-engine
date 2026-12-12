@@ -56,6 +56,12 @@ void main() {
           seconds * 24,
         );
       }
+      expect(AudioFormatPolicy.frameCountForDuration(1.001), 25);
+      expect(AudioFormatPolicy.frameCountForDuration(1 / 24), 1);
+      expect(
+        () => AudioFormatPolicy.frameCountForDuration(double.infinity),
+        throwsArgumentError,
+      );
     });
     test('prompt mode requires a prompt but no audio', () {
       expect(
@@ -87,6 +93,43 @@ void main() {
       expect(AudioFormatPolicy.mimeTypeFor('voice.mp3'), 'audio/mpeg');
       expect(AudioFormatPolicy.mimeTypeFor('voice.m4a'), 'audio/mp4');
       expect(AudioFormatPolicy.mimeTypeFor('voice.aac'), 'audio/aac');
+      expect(AudioFormatPolicy.isSupported('voice.MP3'), isTrue);
+      expect(AudioFormatPolicy.isSupported('voice.wav'), isFalse);
+      expect(
+        () => AudioFormatPolicy.mimeTypeFor('voice.wav'),
+        throwsArgumentError,
+      );
+    });
+
+    test('duration validation enforces audio and one-frame video tolerance', () {
+      expect(
+        AudioFormatPolicy.validateDurations(
+          sourceSeconds: 10,
+          audioSeconds: 10.04,
+          videoSeconds:
+              10 + AudioFormatPolicy.videoFrameDurationSeconds * 0.9,
+          containerSeconds: 10.02,
+        ),
+        isNull,
+      );
+      expect(
+        AudioFormatPolicy.validateDurations(
+          sourceSeconds: 10,
+          audioSeconds: 9.8,
+          videoSeconds: 10,
+          containerSeconds: 10,
+        ),
+        contains('audio duration'),
+      );
+      expect(
+        AudioFormatPolicy.validateDurations(
+          sourceSeconds: 10,
+          audioSeconds: 10,
+          videoSeconds: 9.9,
+          containerSeconds: 10,
+        ),
+        contains('video duration'),
+      );
     });
 
     test('audio mode rejects missing, empty and unsupported files', () {
@@ -111,6 +154,15 @@ void main() {
           audioBytes: 4,
         ),
         isNotNull,
+      );
+      expect(
+        AudioFormatPolicy.validateRequest(
+          audioEnabled: true,
+          prompt: '',
+          audioFileName: 'recording.mp3',
+          audioBytes: AudioFormatPolicy.maxAudioBytes + 1,
+        ),
+        contains('12 MB'),
       );
     });
   });

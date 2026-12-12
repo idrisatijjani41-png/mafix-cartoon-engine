@@ -34,9 +34,10 @@ class AudioFormatPolicy {
   static const int outputWidth = 720;
   static const int outputHeight = 1280;
   static const int outputFps = 24;
+  static const double videoFrameDurationSeconds = 1 / outputFps;
 
   static int frameCountForDuration(double seconds) {
-    if (seconds <= 0) {
+    if (!seconds.isFinite || seconds <= 0) {
       throw ArgumentError.value(
         seconds,
         'seconds',
@@ -44,6 +45,35 @@ class AudioFormatPolicy {
       );
     }
     return (seconds * outputFps).ceil();
+  }
+
+  static String? validateDurations({
+    required double sourceSeconds,
+    required double audioSeconds,
+    required double videoSeconds,
+    required double containerSeconds,
+    double audioToleranceSeconds = 0.1,
+  }) {
+    final values = [
+      sourceSeconds,
+      audioSeconds,
+      videoSeconds,
+      containerSeconds,
+    ];
+    if (values.any((value) => !value.isFinite || value <= 0)) {
+      return 'Audio/video/container duration is invalid.';
+    }
+    if ((audioSeconds - sourceSeconds).abs() > audioToleranceSeconds) {
+      return 'Final audio duration differs from the original audio.';
+    }
+    if ((videoSeconds - sourceSeconds).abs() > videoFrameDurationSeconds) {
+      return 'Final video duration differs from the original audio by more than one 24 FPS frame.';
+    }
+    if ((containerSeconds - sourceSeconds).abs() >
+        videoFrameDurationSeconds) {
+      return 'Final MP4 duration differs from the original audio by more than one 24 FPS frame.';
+    }
+    return null;
   }
 
   static String? validateRequest({
