@@ -1,14 +1,38 @@
-
 import 'package:flutter/services.dart';
 
 /// Connects Flutter to the native Android MP4 renderer.
 class CartoonRenderer {
-  static const MethodChannel _channel =
-      MethodChannel('mafix/cartoon_renderer');
+  static const MethodChannel _channel = MethodChannel('mafix/cartoon_renderer');
 
-  static void setProgressListener(
-    void Function(double progress)? onProgress,
-  ) {
+  static Future<double> getAudioDuration({required String audioPath}) async {
+    try {
+      final result = await _channel.invokeMethod<dynamic>('getAudioDuration', {
+        'path': audioPath,
+      });
+      if (result is num && result > 0) return result.toDouble();
+      if (result is Map) {
+        final raw =
+            result['durationSeconds'] ??
+            result['duration_seconds'] ??
+            result['duration'];
+        if (raw is num && raw > 0) return raw.toDouble();
+      }
+      throw const CartoonRendererException(
+        'Android could not determine the selected audio duration.',
+      );
+    } on PlatformException catch (error) {
+      throw CartoonRendererException(
+        error.message ??
+            'Android could not determine the selected audio duration.',
+      );
+    } on MissingPluginException {
+      throw const CartoonRendererException(
+        'Android audio duration inspection is unavailable.',
+      );
+    }
+  }
+
+  static void setProgressListener(void Function(double progress)? onProgress) {
     _channel.setMethodCallHandler((call) async {
       if (call.method != 'progress') return;
 
@@ -18,9 +42,7 @@ class CartoonRenderer {
       if (value is num) {
         progress = value.toDouble();
       } else if (value is Map) {
-        final raw = value['progress'] ??
-            value['percent'] ??
-            value['value'];
+        final raw = value['progress'] ?? value['percent'] ?? value['value'];
 
         if (raw is num) {
           progress = raw.toDouble();
@@ -31,9 +53,7 @@ class CartoonRenderer {
         progress /= 100;
       }
 
-      onProgress?.call(
-        progress.clamp(0.0, 1.0).toDouble(),
-      );
+      onProgress?.call(progress.clamp(0.0, 1.0).toDouble());
     });
   }
 
@@ -42,19 +62,14 @@ class CartoonRenderer {
     required Map<String, dynamic> arguments,
   }) async {
     try {
-      final result = await _channel.invokeMethod<dynamic>(
-        'render',
-        arguments,
-      );
+      final result = await _channel.invokeMethod<dynamic>('render', arguments);
 
       if (result is String && result.trim().isNotEmpty) {
         return result;
       }
 
       if (result is Map) {
-        final path = result['path'] ??
-            result['outputPath'] ??
-            result['file'];
+        final path = result['path'] ?? result['outputPath'] ?? result['file'];
 
         if (path != null && path.toString().trim().isNotEmpty) {
           return path.toString();
@@ -92,20 +107,15 @@ class CartoonRenderer {
   }
 
   /// Saves the rendered MP4 into the phone Downloads folder.
-  static Future<String> saveToDownloads({
-    required String videoPath,
-  }) async {
+  static Future<String> saveToDownloads({required String videoPath}) async {
     if (videoPath.trim().isEmpty) {
-      throw const CartoonRendererException(
-        'Hanyar video ba ta nan.',
-      );
+      throw const CartoonRendererException('Hanyar video ba ta nan.');
     }
 
     try {
-      final result = await _channel.invokeMethod<dynamic>(
-        'saveToDownloads',
-        {'path': videoPath},
-      );
+      final result = await _channel.invokeMethod<dynamic>('saveToDownloads', {
+        'path': videoPath,
+      });
 
       if (result is String && result.isNotEmpty) {
         return result;
@@ -114,8 +124,7 @@ class CartoonRenderer {
       if (result is Map) {
         final savedPath = result['path'] ?? result['uri'];
 
-        if (savedPath != null &&
-            savedPath.toString().isNotEmpty) {
+        if (savedPath != null && savedPath.toString().isNotEmpty) {
           return savedPath.toString();
         }
       }
@@ -124,9 +133,7 @@ class CartoonRenderer {
         'Ba a samu sakamakon ajiye video ba.',
       );
     } on PlatformException catch (error) {
-      throw CartoonRendererException(
-        error.message ?? 'An kasa ajiye video.',
-      );
+      throw CartoonRendererException(error.message ?? 'An kasa ajiye video.');
     } on MissingPluginException {
       throw const CartoonRendererException(
         'Ba a samu aikin ajiye video na Android ba.',
@@ -135,30 +142,21 @@ class CartoonRenderer {
   }
 
   /// Opens the rendered MP4 in the Android video player.
-  static Future<void> openInPlayer({
-    required String videoPath,
-  }) async {
+  static Future<void> openInPlayer({required String videoPath}) async {
     if (videoPath.trim().isEmpty) {
-      throw const CartoonRendererException(
-        'Hanyar video ba ta nan.',
-      );
+      throw const CartoonRendererException('Hanyar video ba ta nan.');
     }
 
     try {
-      final result = await _channel.invokeMethod<dynamic>(
-        'openInPlayer',
-        {'path': videoPath},
-      );
+      final result = await _channel.invokeMethod<dynamic>('openInPlayer', {
+        'path': videoPath,
+      });
 
       if (result == false) {
-        throw const CartoonRendererException(
-          'Android bai iya buɗe video ba.',
-        );
+        throw const CartoonRendererException('Android bai iya buɗe video ba.');
       }
     } on PlatformException catch (error) {
-      throw CartoonRendererException(
-        error.message ?? 'An kasa buɗe video.',
-      );
+      throw CartoonRendererException(error.message ?? 'An kasa buɗe video.');
     } on MissingPluginException {
       throw const CartoonRendererException(
         'Ba a samu video player connection ba.',

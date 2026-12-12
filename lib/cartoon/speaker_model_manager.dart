@@ -57,9 +57,9 @@ class SpeakerModelManager {
   }
 
   Future<void> _downloadSegmentation(File destination) async {
-    final response = await http.get(_segmentationUri).timeout(
-      const Duration(minutes: 3),
-    );
+    final response = await http
+        .get(_segmentationUri)
+        .timeout(const Duration(minutes: 3));
     if (response.statusCode != 200) {
       throw HttpException(
         'Could not download Sherpa-ONNX segmentation model '
@@ -72,7 +72,10 @@ class SpeakerModelManager {
     final archive = TarDecoder().decodeBytes(tarBytes);
     ArchiveFile? model;
     for (final file in archive.files) {
-      if (file.isFile && file.name.endsWith('/model.onnx')) {
+      if (file.isFile &&
+          (file.name == 'model.onnx' ||
+              file.name.endsWith('/model.onnx') ||
+              file.name.endsWith('.onnx'))) {
         model = file;
         break;
       }
@@ -87,7 +90,9 @@ class SpeakerModelManager {
     try {
       await temporary.writeAsBytes(model.content as List<int>, flush: true);
       if (await temporary.length() <= 1024 * 1024) {
-        throw const FormatException('The downloaded segmentation model is incomplete.');
+        throw const FormatException(
+          'The downloaded segmentation model is incomplete.',
+        );
       }
       if (await destination.exists()) await destination.delete();
       await temporary.rename(destination.path);
@@ -97,9 +102,7 @@ class SpeakerModelManager {
   }
 
   Future<void> _download(Uri uri, File destination) async {
-    final response = await http.get(uri).timeout(
-      const Duration(minutes: 3),
-    );
+    final response = await http.get(uri).timeout(const Duration(minutes: 3));
     if (response.statusCode != 200) {
       throw HttpException(
         'Could not download Sherpa-ONNX embedding model '
@@ -112,7 +115,9 @@ class SpeakerModelManager {
     try {
       await temporary.writeAsBytes(response.bodyBytes, flush: true);
       if (await temporary.length() <= 1024 * 1024) {
-        throw const FormatException('The downloaded embedding model is incomplete.');
+        throw const FormatException(
+          'The downloaded embedding model is incomplete.',
+        );
       }
       if (await destination.exists()) await destination.delete();
       await temporary.rename(destination.path);

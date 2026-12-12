@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:io';
 
@@ -8,16 +7,14 @@ import 'audio_format_policy.dart';
 import 'cartoon_api.dart';
 import 'cartoon_models.dart';
 import 'cartoon_renderer.dart';
+import 'audio_format_converter.dart';
+import 'speaker_diarization_service.dart';
+import 'speaker_model_manager.dart';
 
-typedef CartoonProgressCallback = void Function(
-  String stage,
-  double progress,
-);
+typedef CartoonProgressCallback = void Function(String stage, double progress);
 
 typedef CartoonJobCallback = void Function(String jobId);
-typedef CartoonJobStatusCallback = void Function(
-  Map<String, dynamic> job,
-);
+typedef CartoonJobStatusCallback = void Function(Map<String, dynamic> job);
 
 class CartoonPipelineService {
   final String ownerKey;
@@ -46,6 +43,10 @@ class CartoonPipelineService {
 
     File? workingAudio;
     File? generatedAudio;
+    File? temporaryWav;
+    SpeakerDiarizationService? diarization;
+    double? originalAudioDuration;
+    List<Map<String, dynamic>>? detectedSpeakers;
     Timer? statusTimer;
     Future<void>? activeStatusPoll;
     String? backendFailure;
@@ -64,8 +65,8 @@ class CartoonPipelineService {
           throw Exception('Audio dole ya kasance ƙasa da 12 MB.');
         }
 
-        final fileName = originalAudioFileName ??
-            originalAudio.uri.pathSegments.last;
+        final fileName =
+            originalAudioFileName ?? originalAudio.uri.pathSegments.last;
         final extension = fileName.split('.').last.toLowerCase();
 
         if (!AudioFormatPolicy.isSupported(fileName)) {
@@ -108,7 +109,8 @@ class CartoonPipelineService {
           if (status == 'failed' ||
               status == 'cancelled' ||
               status == 'canceled') {
-            backendFailure = job['error']?.toString() ??
+            backendFailure =
+                job['error']?.toString() ??
                 job['message']?.toString() ??
                 'Backend job status: $status';
           }
@@ -122,11 +124,13 @@ class CartoonPipelineService {
 
         final poll = pollJobStatus();
         activeStatusPoll = poll;
-        unawaited(poll.whenComplete(() {
-          if (identical(activeStatusPoll, poll)) {
-            activeStatusPoll = null;
-          }
-        }));
+        unawaited(
+          poll.whenComplete(() {
+            if (identical(activeStatusPoll, poll)) {
+              activeStatusPoll = null;
+            }
+          }),
+        );
       }
 
       scheduleStatusPoll();
@@ -147,11 +151,7 @@ class CartoonPipelineService {
           onJobStatus: onJobStatus,
         );
 
-        _progress(
-          onProgress,
-          'Ana sauke generated TTS audio...',
-          0.34,
-        );
+        _progress(onProgress, 'Ana sauke generated TTS audio...', 0.34);
 
         final audioBytes = await api.downloadAudio(jobId);
 
@@ -163,35 +163,65 @@ class CartoonPipelineService {
           '${directory.path}/mafix_generated_${DateTime.now().microsecondsSinceEpoch}.mp3',
         );
 
-        await generatedAudio.writeAsBytes(
-          audioBytes,
-          flush: true,
-        );
+        await generatedAudio.writeAsBytes(audioBytes, flush: true);
 
         audioForRender = generatedAudio;
       } else {
         // ORIGINAL AUDIO MODE:
-        // The Worker already has the uploaded audio.
+        // Android MediaExtractor is authoritative for this mode.
+        originalAudioDuration = await CartoonRenderer.getAudioDuration(
+          audioPath: workingAudio.path,
+        );
+        if (originalAudioDuration == null || originalAudioDuration <= 0) {
+          throw Exception('Ba a iya tantance tsawon ainihin audio ba.');
+        }
+
+        final wavPath = await AudioFormatConverter().convertToMono16kWav(
+          workingAudio.path,
+        );
+        temporaryWav = File(wavPath);
+
+        if (!await temporaryWav.exists() || await temporaryWav.length() <= 44) {
+          throw Exception(
+            'Android bai samar da ingantaccen WAV ga speaker detection ba.',
+          );
+        }
+
+        _progress(onProgress, 'Ana sauke/kimanta speaker models...', 0.36);
+        final models = await SpeakerModelManager().ensureModels();
+        diarization = SpeakerDiarizationService(
+          segmentationModelPath: models.segmentation,
+          embeddingModelPath: models.embedding,
+        );
+
+        try {
+          detectedSpeakers = await diarization.detectSpeakers(
+            wavFilePath: temporaryWav.path,
+          );
+        } catch (error) {
+          throw Exception(
+            'Speaker diarization bai iya farawa ko inferencing ba: $error',
+          );
+        }
+
+        if (detectedSpeakers.isEmpty) {
+          throw Exception(
+            'Speaker diarization ya kasa gano magana a cikin audio.',
+          );
+        }
+
         audioForRender = workingAudio;
       }
 
-      _progress(
-        onProgress,
-        'Ana karɓar animation data...',
-        0.38,
-      );
+      _progress(onProgress, 'Ana karɓar animation data...', 0.38);
 
       final animationResponse = await api.getAnimation(jobId);
-      final animation = AnimationManifest.fromJson(
-        animationResponse,
-      );
+      final animation = AnimationManifest.fromJson(animationResponse);
 
       _checkJobId(jobId, animation.jobId, 'animation');
 
       if (animation.characters.isEmpty) {
-        throw Exception(
-          'Worker bai dawo da character animation data ba.',
-        );
+        throw Exception('Worker bai dawo da character animation data ba.');
       }
 
       _checkUniqueIds(
@@ -199,59 +229,54 @@ class CartoonPipelineService {
         'animation',
       );
 
-      _progress(
-        onProgress,
-        'Ana karɓar dialogue timeline...',
-        0.42,
-      );
+      _progress(onProgress, 'Ana karɓar dialogue timeline...', 0.42);
 
       final timelineResponse = await api.getTimeline(jobId);
 
-      _checkJobId(
-        jobId,
-        _responseJobId(timelineResponse),
-        'timeline',
-      );
+      _checkJobId(jobId, _responseJobId(timelineResponse), 'timeline');
 
-      final segments = CartoonOutput.fromJson(
-        timelineResponse,
-      ).segments;
+      final segments = CartoonOutput.fromJson(timelineResponse).segments;
 
       if (segments.isEmpty) {
-        throw Exception(
-          'Ba a samu dialogue segments daga backend ba.',
-        );
+        throw Exception('Ba a samu dialogue segments daga backend ba.');
       }
 
-      final speakerRoles = _makeSpeakerRoles(segments);
+      final speakerRoles = workingAudio == null
+          ? _makeSpeakerRoles(segments)
+          : _makeDiarizedSpeakerRoles(segments, detectedSpeakers ?? const []);
 
-      _progress(
-        onProgress,
-        'Ana haɗa speakers da characters...',
-        0.47,
-      );
+      _progress(onProgress, 'Ana haɗa speakers da characters...', 0.47);
 
       final assignments = <Map<String, String>>[];
 
       for (final segment in segments) {
         if (segment.id.isEmpty || segment.speakerId.isEmpty) {
-          throw Exception(
-            'Akwai dialogue segment mara ID ko speaker ID.',
-          );
+          final diarizedId = workingAudio == null
+              ? ''
+              : _detectedSpeakerIdForSegment(
+                  segment,
+                  detectedSpeakers ?? const [],
+                  speakerRoles,
+                );
+          if (workingAudio == null || diarizedId.isEmpty) {
+            throw Exception('Akwai dialogue segment mara ID ko speaker ID.');
+          }
         }
 
-        final role = speakerRoles[segment.speakerId];
+        final resolvedId = workingAudio == null
+            ? segment.speakerId
+            : _detectedSpeakerIdForSegment(
+                segment,
+                detectedSpeakers ?? const [],
+                speakerRoles,
+              );
+        final role = speakerRoles[resolvedId];
 
         if (role == null) {
-          throw Exception(
-            'Ba a samu role ga ${segment.speakerId} ba.',
-          );
+          throw Exception('Ba a samu role ga ${segment.speakerId} ba.');
         }
 
-        assignments.add({
-          'segment_id': segment.id,
-          'speaker': role,
-        });
+        assignments.add({'segment_id': segment.id, 'speaker': role});
       }
 
       final speakerResponse = await api.assignSpeakers(
@@ -259,17 +284,9 @@ class CartoonPipelineService {
         assignments: assignments,
       );
 
-      _checkJobId(
-        jobId,
-        _responseJobId(speakerResponse),
-        'speakers',
-      );
+      _checkJobId(jobId, _responseJobId(speakerResponse), 'speakers');
 
-      _progress(
-        onProgress,
-        'Ana samar da character images...',
-        0.54,
-      );
+      _progress(onProgress, 'Ana samar da character images...', 0.54);
 
       final stillsById = <String, SavedStill>{};
       var have = <String>[];
@@ -277,16 +294,9 @@ class CartoonPipelineService {
       var attemptsWithoutProgress = 0;
 
       for (var attempt = 0; attempt < 6; attempt++) {
-        final response = await api.generateStills(
-          jobId: jobId,
-          have: have,
-        );
+        final response = await api.generateStills(jobId: jobId, have: have);
 
-        _checkJobId(
-          jobId,
-          _responseJobId(response),
-          'stills',
-        );
+        _checkJobId(jobId, _responseJobId(response), 'stills');
 
         final result = StillsResult.fromJson(response);
 
@@ -329,33 +339,19 @@ class CartoonPipelineService {
       }
 
       if (!completedStills) {
-        throw Exception(
-          'Ba a iya kammala samar da duk character images ba.',
-        );
+        throw Exception('Ba a iya kammala samar da duk character images ba.');
       }
 
-      _progress(
-        onProgress,
-        'Ana karɓar render manifest...',
-        0.70,
-      );
+      _progress(onProgress, 'Ana karɓar render manifest...', 0.70);
 
       final manifestResponse = await api.getRenderManifest(jobId);
 
-      final manifest = RenderManifest.fromJson(
-        manifestResponse,
-      );
+      final manifest = RenderManifest.fromJson(manifestResponse);
 
-      _checkJobId(
-        jobId,
-        manifest.jobId,
-        'render-manifest',
-      );
+      _checkJobId(jobId, manifest.jobId, 'render-manifest');
 
       if (!manifest.ready) {
-        throw Exception(
-          'Render manifest bai nuna ready=true ba.',
-        );
+        throw Exception('Render manifest bai nuna ready=true ba.');
       }
 
       if (manifest.unassignedSegments.isNotEmpty) {
@@ -365,9 +361,7 @@ class CartoonPipelineService {
       }
 
       if (manifest.characters.isEmpty) {
-        throw Exception(
-          'Render manifest bai dawo da characters ba.',
-        );
+        throw Exception('Render manifest bai dawo da characters ba.');
       }
 
       _checkUniqueIds(
@@ -399,9 +393,7 @@ class CartoonPipelineService {
         );
 
         if (imagePath.isEmpty) {
-          throw Exception(
-            'Ba a iya sauke image na ${character.name} ba.',
-          );
+          throw Exception('Ba a iya sauke image na ${character.name} ba.');
         }
 
         final speakerId = character.speakerId.isNotEmpty
@@ -412,16 +404,38 @@ class CartoonPipelineService {
             ? character.speakerRole
             : speakerRoles[speakerId] ?? '';
 
+        final speakingRanges = workingAudio == null
+            ? <Map<String, dynamic>>[]
+            : segments
+                  .where((segment) {
+                    final detectedId = _detectedSpeakerIdForSegment(
+                      segment,
+                      detectedSpeakers ?? const [],
+                      speakerRoles,
+                    );
+                    return speakerRoles[detectedId] == speakerRole;
+                  })
+                  .map(
+                    (segment) => {'start': segment.start, 'end': segment.end},
+                  )
+                  .toList();
+
         renderCharacters.add({
           'characterId': character.id,
           'speakerId': speakerId,
-          if (speakerRole.isNotEmpty)
-            'speakerRole': speakerRole,
+          if (speakerRole.isNotEmpty) 'speakerRole': speakerRole,
           'imagePath': imagePath,
-          'mouthCurve': animationCharacter?.mouthCurve
+          'mouthCurve':
+              animationCharacter?.mouthCurve
                   .map((point) => point.toJson())
                   .toList() ??
               <Map<String, dynamic>>[],
+          'tracks':
+              animationCharacter?.tracks ??
+              animationCharacter?.raw ??
+              <String, dynamic>{},
+          'raw': animationCharacter?.raw ?? <String, dynamic>{},
+          'speakingRanges': speakingRanges,
         });
 
         _progress(
@@ -439,15 +453,16 @@ class CartoonPipelineService {
         throw Exception(backendFailure);
       }
 
-      final duration = animation.durationSeconds > 0
-          ? animation.durationSeconds
-          : targetSeconds.toDouble();
+      final duration = workingAudio == null
+          ? (animation.durationSeconds > 0
+                ? animation.durationSeconds
+                : targetSeconds.toDouble())
+          : (originalAudioDuration ??
+                await CartoonRenderer.getAudioDuration(
+                  audioPath: workingAudio.path,
+                ));
 
-      _progress(
-        onProgress,
-        'Android yana ƙirƙirar MP4...',
-        0.82,
-      );
+      _progress(onProgress, 'Android yana ƙirƙirar MP4...', 0.82);
 
       CartoonRenderer.setProgressListener((value) {
         final safeValue = value.clamp(0.0, 1.0);
@@ -462,18 +477,20 @@ class CartoonPipelineService {
       final output = await CartoonRenderer.render(
         arguments: {
           'audioPath': audioForRender.path,
-          'audioMode': workingAudio == null
-              ? 'generated_tts'
-              : 'original',
+          'audioMode': workingAudio == null ? 'generated_tts' : 'original',
           'durationSeconds': duration,
           'characters': renderCharacters,
+          'timeline': manifest.timeline,
+          'renderManifest': manifest.raw,
+          'animation': animation.raw,
+          'scenes': _extractScenes(manifest.raw),
+          'backgrounds': _extractBackgrounds(manifest.raw),
         },
       );
 
       final outputFile = File(output);
 
-      if (!await outputFile.exists() ||
-          await outputFile.length() <= 0) {
+      if (!await outputFile.exists() || await outputFile.length() <= 0) {
         throw Exception('Ba a samar da MP4 mai inganci ba.');
       }
 
@@ -482,20 +499,17 @@ class CartoonPipelineService {
         throw Exception(backendFailure);
       }
 
-      _progress(
-        onProgress,
-        'An kammala ƙirƙirar MP4.',
-        1.0,
-      );
+      _progress(onProgress, 'An kammala ƙirƙirar MP4.', 1.0);
 
       return output;
     } finally {
       statusTimer?.cancel();
       await activeStatusPoll;
       CartoonRenderer.setProgressListener(null);
+      diarization?.release();
       await api.close();
 
-      for (final file in [workingAudio, generatedAudio]) {
+      for (final file in [workingAudio, generatedAudio, temporaryWav]) {
         if (file != null) {
           try {
             await file.delete();
@@ -537,13 +551,13 @@ class CartoonPipelineService {
           ? Map<String, dynamic>.from(response['data'])
           : <String, dynamic>{};
 
-      final doneValue = response['done'] ??
-          nestedData['done'] ??
-          nestedJob['done'];
+      final doneValue =
+          response['done'] ?? nestedData['done'] ?? nestedJob['done'];
 
       final done = _toBool(doneValue);
 
-      final rawProgress = response['progress'] ??
+      final rawProgress =
+          response['progress'] ??
           nestedData['progress'] ??
           nestedJob['progress'];
 
@@ -551,38 +565,30 @@ class CartoonPipelineService {
           ? rawProgress.toDouble()
           : double.tryParse('$rawProgress');
 
-      final stage = (
-        response['step'] ??
-        response['stage'] ??
-        nestedData['step'] ??
-        nestedJob['stage'] ??
-        'Building story and audio'
-      ).toString();
+      final stage =
+          (response['step'] ??
+                  response['stage'] ??
+                  nestedData['step'] ??
+                  nestedJob['stage'] ??
+                  'Building story and audio')
+              .toString();
 
       final estimated = numericProgress == null
           ? (step + 1) / maxSteps
-          : (numericProgress > 1
-              ? numericProgress / 100
-              : numericProgress);
+          : (numericProgress > 1 ? numericProgress / 100 : numericProgress);
 
       final progress = 0.05 + (estimated.clamp(0.0, 1.0) * 0.27);
 
-      _progress(
-        onProgress,
-        'Backend: $stage',
-        progress,
-      );
+      _progress(onProgress, 'Backend: $stage', progress);
 
       if (done) return;
 
       // Some Worker responses announce the next route instead of
       // returning a top-level done flag.
-      final next = (
-        response['next'] ??
-        nestedData['next'] ??
-        nestedJob['next'] ??
-        ''
-      ).toString().toLowerCase();
+      final next =
+          (response['next'] ?? nestedData['next'] ?? nestedJob['next'] ?? '')
+              .toString()
+              .toLowerCase();
 
       if (next.contains('/animation') ||
           next.contains('/stills') ||
@@ -597,9 +603,7 @@ class CartoonPipelineService {
     );
   }
 
-  Map<String, dynamic> _jobSnapshot(
-    Map<String, dynamic> response,
-  ) {
+  Map<String, dynamic> _jobSnapshot(Map<String, dynamic> response) {
     dynamic value = response['job'] ?? response['data'];
 
     if (value is Map && value['job'] is Map) {
@@ -613,17 +617,12 @@ class CartoonPipelineService {
     return response;
   }
 
-  Map<String, String> _makeSpeakerRoles(
-    List<CartoonSegment> segments,
-  ) {
+  Map<String, String> _makeSpeakerRoles(List<CartoonSegment> segments) {
     final names = <String, String>{};
 
     for (final segment in segments) {
       if (segment.speakerId.isNotEmpty) {
-        names.putIfAbsent(
-          segment.speakerId,
-          () => segment.speakerName,
-        );
+        names.putIfAbsent(segment.speakerId, () => segment.speakerName);
       }
     }
 
@@ -649,8 +648,7 @@ class CartoonPipelineService {
 
       if (_speakerRoles.contains(id) && !used.contains(id)) {
         role = id;
-      } else if ((name.contains('teacher') ||
-              name.contains('male')) &&
+      } else if ((name.contains('teacher') || name.contains('male')) &&
           !used.contains('husband')) {
         role = 'husband';
       } else if ((name.contains('smart boy') ||
@@ -683,16 +681,186 @@ class CartoonPipelineService {
     return result;
   }
 
+  Map<String, String> _makeDiarizedSpeakerRoles(
+    List<CartoonSegment> segments,
+    List<Map<String, dynamic>> detected,
+  ) {
+    if (detected.isEmpty) {
+      throw Exception(
+        'Speaker diarization returned no detected speech ranges.',
+      );
+    }
+
+    final ranges = detected
+        .map((item) {
+          final rawId =
+              item['speaker_id']?.toString() ??
+              item['speakerId']?.toString() ??
+              '';
+          return <String, dynamic>{
+            'start': _doubleDiarization(item['start']),
+            'end': _doubleDiarization(item['end']),
+            'speaker_id': rawId,
+          };
+        })
+        .where(
+          (item) =>
+              (item['end'] as double) > (item['start'] as double) &&
+              (item['speaker_id'] as String).isNotEmpty,
+        )
+        .toList();
+
+    if (ranges.isEmpty) {
+      throw Exception('Speaker diarization returned invalid speech ranges.');
+    }
+
+    final stableIds = <String>{};
+    final ordered = List<CartoonSegment>.from(segments)
+      ..sort((a, b) => a.start.compareTo(b.start));
+
+    for (final segment in ordered) {
+      final match = _bestDetectedRange(segment, ranges);
+      if (match != null) {
+        stableIds.add(match['speaker_id'] as String);
+      }
+    }
+
+    if (stableIds.isEmpty) {
+      throw Exception(
+        'Dialogue segments could not be matched to detected speech ranges.',
+      );
+    }
+    if (stableIds.length > 3) {
+      throw Exception(
+        'Diarization detected ${stableIds.length} speakers; only 1-3 are supported.',
+      );
+    }
+
+    const roles = ['husband', 'wife', 'char_husband'];
+    final ids = stableIds.toList();
+    return {for (var i = 0; i < ids.length; i++) ids[i]: roles[i]};
+  }
+
+  String _detectedSpeakerIdForSegment(
+    CartoonSegment segment,
+    List<Map<String, dynamic>> detected,
+    Map<String, String> speakerRoles,
+  ) {
+    final ranges = detected
+        .map((item) {
+          final rawId =
+              item['speaker_id']?.toString() ??
+              item['speakerId']?.toString() ??
+              '';
+          return <String, dynamic>{
+            'start': _doubleDiarization(item['start']),
+            'end': _doubleDiarization(item['end']),
+            'speaker_id': rawId,
+          };
+        })
+        .where(
+          (item) =>
+              (item['end'] as double) > (item['start'] as double) &&
+              (item['speaker_id'] as String).isNotEmpty,
+        )
+        .toList();
+
+    final match = _bestDetectedRange(segment, ranges);
+    if (match == null) {
+      throw Exception(
+        'Dialogue segment ${segment.id} has no reliable diarized speech overlap.',
+      );
+    }
+    final detectedId = match['speaker_id'] as String;
+    if (!speakerRoles.containsKey(detectedId)) {
+      throw Exception(
+        'Detected speaker $detectedId was not assigned a backend role.',
+      );
+    }
+    return detectedId;
+  }
+
+  Map<String, dynamic>? _bestDetectedRange(
+    CartoonSegment segment,
+    List<Map<String, dynamic>> ranges,
+  ) {
+    Map<String, dynamic>? best;
+    var bestOverlap = 0.0;
+    for (final range in ranges) {
+      final start = range['start'] as double;
+      final end = range['end'] as double;
+      final overlap =
+          ((segment.end < end ? segment.end : end) -
+                  (segment.start > start ? segment.start : start))
+              .clamp(0.0, double.infinity);
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        best = range;
+      }
+    }
+    return bestOverlap >= 0.05 ? best : null;
+  }
+
+  double _doubleDiarization(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
+  List<Map<String, dynamic>> _extractScenes(Map<String, dynamic> manifest) {
+    final raw =
+        manifest['scenes'] ??
+        manifest['scene_timeline'] ??
+        manifest['backgrounds'];
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+    if (raw is Map) {
+      return raw.values
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+    return const [];
+  }
+
+  List<Map<String, dynamic>> _extractBackgrounds(
+    Map<String, dynamic> manifest,
+  ) {
+    final raw =
+        manifest['backgrounds'] ??
+        manifest['background_images'] ??
+        manifest['scenes'];
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+    if (raw is Map) {
+      return raw.entries
+          .map(
+            (entry) => <String, dynamic>{
+              'key': entry.key.toString(),
+              if (entry.value is Map)
+                ...Map<String, dynamic>.from(entry.value as Map),
+              if (entry.value is! Map) 'value': entry.value,
+            },
+          )
+          .toList();
+    }
+    return const [];
+  }
+
   Future<String> _resolveImage({
     required CartoonApi api,
     required CartoonCharacter character,
     required SavedStill? still,
     required String directory,
   }) async {
-    final localPaths = [
-      character.imagePath,
-      still?.localPath ?? '',
-    ];
+    final localPaths = [character.imagePath, still?.localPath ?? ''];
 
     for (final path in localPaths) {
       if (path.isNotEmpty && await File(path).exists()) {
@@ -700,18 +868,14 @@ class CartoonPipelineService {
       }
     }
 
-    final urls = [
-      character.imageUrl,
-      still?.imageUrl ?? '',
-    ];
+    final urls = [character.imageUrl, still?.imageUrl ?? ''];
 
     for (final url in urls) {
       if (url.isEmpty) continue;
 
       final uri = Uri.tryParse(url);
 
-      if (uri == null ||
-          (uri.scheme != 'https' && uri.scheme != 'http')) {
+      if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
         continue;
       }
 
@@ -719,14 +883,9 @@ class CartoonPipelineService {
 
       if (bytes.isEmpty) continue;
 
-      final safeId = character.id.replaceAll(
-        RegExp(r'[^a-zA-Z0-9_-]'),
-        '_',
-      );
+      final safeId = character.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
 
-      final file = File(
-        '$directory/mafix_character_$safeId.png',
-      );
+      final file = File('$directory/mafix_character_$safeId.png');
 
       await file.writeAsBytes(bytes, flush: true);
 
@@ -748,31 +907,18 @@ class CartoonPipelineService {
   }
 
   String? _responseJobId(Map<String, dynamic> response) {
-    final value = response['job_id'] ??
-        response['jobId'] ??
-        response['id'];
+    final value = response['job_id'] ?? response['jobId'] ?? response['id'];
 
     return value?.toString();
   }
 
-  void _checkJobId(
-    String expected,
-    String? actual,
-    String endpoint,
-  ) {
-    if (actual != null &&
-        actual.isNotEmpty &&
-        actual != expected) {
-      throw Exception(
-        'Job ID bai dace ba a $endpoint.',
-      );
+  void _checkJobId(String expected, String? actual, String endpoint) {
+    if (actual != null && actual.isNotEmpty && actual != expected) {
+      throw Exception('Job ID bai dace ba a $endpoint.');
     }
   }
 
-  void _checkUniqueIds(
-    Iterable<String> ids,
-    String endpoint,
-  ) {
+  void _checkUniqueIds(Iterable<String> ids, String endpoint) {
     final values = ids.toList();
 
     if (values.any((id) => id.isEmpty)) {
@@ -798,9 +944,6 @@ class CartoonPipelineService {
     String stage,
     double value,
   ) {
-    callback?.call(
-      stage,
-      value.clamp(0.0, 1.0).toDouble(),
-    );
+    callback?.call(stage, value.clamp(0.0, 1.0).toDouble());
   }
 }

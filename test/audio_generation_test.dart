@@ -7,15 +7,59 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mafix_ai/cartoon/audio_format_policy.dart';
 import 'package:mafix_ai/cartoon/cartoon_api.dart';
+import 'package:mafix_ai/cartoon/speaker_diarization_service.dart';
 
 void main() {
+  group('Speaker diarization mapping', () {
+    test('supports stable 1-speaker mapping', () {
+      final result = SpeakerDiarizationService.mapDetectedRanges(
+        ranges: [
+          {'start': 0.0, 'end': 8.0, 'speaker_id': 'speaker_0'},
+        ],
+      );
+      expect(result, {'speaker_0': 'husband'});
+    });
+
+    test('supports stable 2-speaker mapping', () {
+      final result = SpeakerDiarizationService.mapDetectedRanges(
+        ranges: [
+          {'start': 0.0, 'end': 4.0, 'speaker_id': 'speaker_0'},
+          {'start': 4.2, 'end': 8.0, 'speaker_id': 'speaker_1'},
+        ],
+      );
+      expect(result, {'speaker_0': 'husband', 'speaker_1': 'wife'});
+    });
+
+    test('supports stable 3-speaker mapping', () {
+      final result = SpeakerDiarizationService.mapDetectedRanges(
+        ranges: [
+          {'start': 0.0, 'end': 2.0, 'speaker_id': 'speaker_2'},
+          {'start': 2.2, 'end': 5.0, 'speaker_id': 'speaker_0'},
+          {'start': 5.2, 'end': 8.0, 'speaker_id': 'speaker_1'},
+        ],
+      );
+      expect(result, {
+        'speaker_2': 'husband',
+        'speaker_0': 'wife',
+        'speaker_1': 'char_husband',
+      });
+    });
+  });
   group('AudioFormatPolicy', () {
+    test('vertical output and frame coverage use 720x1280 at 24 FPS', () {
+      expect(AudioFormatPolicy.outputWidth, 720);
+      expect(AudioFormatPolicy.outputHeight, 1280);
+      expect(AudioFormatPolicy.outputFps, 24);
+      for (final seconds in [6, 30, 60, 120]) {
+        expect(
+          AudioFormatPolicy.frameCountForDuration(seconds.toDouble()),
+          seconds * 24,
+        );
+      }
+    });
     test('prompt mode requires a prompt but no audio', () {
       expect(
-        AudioFormatPolicy.validateRequest(
-          audioEnabled: false,
-          prompt: '',
-        ),
+        AudioFormatPolicy.validateRequest(audioEnabled: false, prompt: ''),
         isNotNull,
       );
       expect(
@@ -47,10 +91,7 @@ void main() {
 
     test('audio mode rejects missing, empty and unsupported files', () {
       expect(
-        AudioFormatPolicy.validateRequest(
-          audioEnabled: true,
-          prompt: '',
-        ),
+        AudioFormatPolicy.validateRequest(audioEnabled: true, prompt: ''),
         isNotNull,
       );
       expect(
@@ -90,10 +131,7 @@ void main() {
         expect(request.method, 'POST');
         expect(request.url.path, '/v1/jobs');
         expect(request.headers['x-mafix-key'], 'test-owner-key');
-        expect(
-          request.headers['authorization'],
-          'Bearer test-owner-key',
-        );
+        expect(request.headers['authorization'], 'Bearer test-owner-key');
         capturedBody = request.bodyBytes;
 
         return http.Response(

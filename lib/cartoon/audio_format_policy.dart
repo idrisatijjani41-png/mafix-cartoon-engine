@@ -6,25 +6,44 @@ class AudioFormatPolicy {
   static const int maxAudioBytes = 12 * 1024 * 1024;
 
   static bool isSupported(String filePath) {
-    final extension =
-        path.extension(filePath).replaceFirst('.', '').toLowerCase();
+    final extension = path
+        .extension(filePath)
+        .replaceFirst('.', '')
+        .toLowerCase();
     return supportedExtensions.contains(extension);
   }
 
   static String mimeTypeFor(String fileName) {
-    final extension =
-        path.extension(fileName).replaceFirst('.', '').toLowerCase();
+    final extension = path
+        .extension(fileName)
+        .replaceFirst('.', '')
+        .toLowerCase();
 
     return switch (extension) {
       'mp3' => 'audio/mpeg',
       'aac' => 'audio/aac',
       'm4a' => 'audio/mp4',
       _ => throw ArgumentError.value(
-          fileName,
-          'fileName',
-          'Unsupported audio format.',
-        ),
+        fileName,
+        'fileName',
+        'Unsupported audio format.',
+      ),
     };
+  }
+
+  static const int outputWidth = 720;
+  static const int outputHeight = 1280;
+  static const int outputFps = 24;
+
+  static int frameCountForDuration(double seconds) {
+    if (seconds <= 0) {
+      throw ArgumentError.value(
+        seconds,
+        'seconds',
+        'Duration must be positive.',
+      );
+    }
+    return (seconds * outputFps).ceil();
   }
 
   static String? validateRequest({
