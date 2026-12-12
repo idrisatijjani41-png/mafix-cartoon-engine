@@ -24,13 +24,14 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
 
 class CartoonRenderer(private val context: Context) {
 
     companion object {
         const val CHANNEL = "mafix/cartoon_renderer"
-        private const val WIDTH = 1280
-        private const val HEIGHT = 720
+        private const val WIDTH = 720
+        private const val HEIGHT = 1280
         private const val FPS = 24
         private const val MIME = "video/avc"
         private const val AAC_MIME = "audio/mp4a-latm"
@@ -38,6 +39,7 @@ class CartoonRenderer(private val context: Context) {
     }
 
     private val cancelled = AtomicBoolean(false)
+    private val backgroundCache = mutableMapOf<String, Bitmap>()
 
     fun cancel() {
         cancelled.set(true)
@@ -59,19 +61,23 @@ class CartoonRenderer(private val context: Context) {
             "Audio file does not exist"
         }
 
-        val requestedDuration =
-            (arguments["durationSeconds"] as? Number)?.toDouble() ?: 60.0
-
-        require(requestedDuration in 1.0..120.0) {
-            "Video duration must be between 1 and 120 seconds"
+        val sourceDuration = getAudioDuration(originalAudioPath)
+        require(sourceDuration >= 1.0) {
+            "Audio duration is too short"
         }
 
         var convertedAudio: File? = null
 
-        val audioPath = when (getAudioMime(originalAudioPath)) {
+        val originalMime = getAudioMime(originalAudioPath)
+        val audioPath = when (originalMime) {
             AAC_MIME -> originalAudioPath
 
-            MP3_MIME -> {
+            MP3_MIME,
+            "audio/mp4",
+            "audio/opus",
+            "audio/amr-wb",
+            "audio/amr_nb",
+            "audio/3gpp" -> {
                 val converted = File(
                     context.cacheDir,
                     "mafix_audio_${System.currentTimeMillis()}.m4a"
@@ -83,18 +89,12 @@ class CartoonRenderer(private val context: Context) {
             }
 
             else -> throw IllegalArgumentException(
-                "Only MP3 and AAC audio are supported. Detected: " +
-                    getAudioMime(originalAudioPath)
+                "Unsupported or incompatible audio codec. Detected: $originalMime"
             )
         }
 
         try {
-            val audioDuration = getAudioDuration(audioPath)
-            val duration = min(requestedDuration, audioDuration)
-
-            require(duration >= 1.0) {
-                "Audio duration is too short"
-            }
+            val duration = sourceDuration
 
             val characters = arguments["characters"] as? List<*>
                 ?: emptyList<Any>()
@@ -121,6 +121,7 @@ class CartoonRenderer(private val context: Context) {
                     duration = duration,
                     characters = characters,
                     bitmaps = bitmaps,
+                    arguments = arguments,
                     onProgress = onProgress
                 )
             } finally {
@@ -132,6 +133,8 @@ class CartoonRenderer(private val context: Context) {
             check(output.exists() && output.length() > 0) {
                 "MP4 file was not created"
             }
+
+            validateFinalMp4(output, sourceDuration)
 
             return output.absolutePath
         } finally {
@@ -160,7 +163,7 @@ class CartoonRenderer(private val context: Context) {
         }
     }
 
-    private fun getAudioDuration(path: String): Double {
+    fun getAudioDuration(path: String): Double {
         val extractor = MediaExtractor()
 
         try {
@@ -217,7 +220,7 @@ class CartoonRenderer(private val context: Context) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
 
-                if (mime == MP3_MIME) {
+                if (mime.startsWith("audio/")) {
                     sourceTrack = i
                     sourceFormat = format
                     break
@@ -508,6 +511,54 @@ class CartoonRenderer(private val context: Context) {
         }
     }
 
+    private fun validateFinalMp4(
+        file: File,
+        sourceDurationSeconds: Double
+    ) {
+        require(file.exists() && file.length() > 0) {
+            "Final MP4 was not created"
+        }
+
+        val extractor = MediaExtractor()
+        var hasVideo = false
+        var hasAudio = false
+        var finalAudioDurationUs = 0L
+
+        try {
+            extractor.setDataSource(file.absolutePath)
+
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+                if (mime.startsWith("video/")) hasVideo = true
+                if (mime.startsWith("audio/")) {
+                    hasAudio = true
+                    if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                        finalAudioDurationUs =
+                            format.getLong(MediaFormat.KEY_DURATION)
+                    }
+                }
+            }
+        } finally {
+            extractor.release()
+        }
+
+        require(hasVideo) { "Final MP4 is missing a video track" }
+        require(hasAudio) { "Final MP4 is missing an audio track" }
+        require(finalAudioDurationUs > 0) {
+            "Final MP4 audio duration is invalid"
+        }
+
+        val differenceUs =
+            abs(finalAudioDurationUs -
+                (sourceDurationSeconds * 1_000_000.0).toLong())
+
+        require(differenceUs <= 350_000) {
+            "Final MP4 audio duration differs from original by more than 350 ms"
+        }
+    }
+
     private fun loadCharacters(
         characters: List<*>
     ): Map<String, Bitmap> {
@@ -543,6 +594,7 @@ class CartoonRenderer(private val context: Context) {
         duration: Double,
         characters: List<*>,
         bitmaps: Map<String, Bitmap>,
+        arguments: Map<String, Any?>,
         onProgress: (Double) -> Unit
     ) {
         val extractor = MediaExtractor()
@@ -634,7 +686,8 @@ class CartoonRenderer(private val context: Context) {
                             canvas = canvas,
                             seconds = frameIndex.toDouble() / FPS,
                             characters = characters,
-                            bitmaps = bitmaps
+                            bitmaps = bitmaps,
+                            arguments = arguments
                         )
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
@@ -808,18 +861,79 @@ class CartoonRenderer(private val context: Context) {
         }
     }
 
+    private fun drawSceneBackground(
+        canvas: Canvas,
+        seconds: Double,
+        arguments: Map<String, Any?>
+    ) {
+        val sceneItems = (
+            arguments["scenes"] as? List<*>
+                ?: arguments["backgrounds"] as? List<*>
+                ?: emptyList<Any>()
+        )
+
+        for (item in sceneItems) {
+            val scene = item as? Map<*, *> ?: continue
+            val start = (
+                scene["start"] ?: scene["startSeconds"] ?: scene["start_seconds"]
+            ) as? Number
+            val end = (
+                scene["end"] ?: scene["endSeconds"] ?: scene["end_seconds"]
+            ) as? Number
+            if (start != null &&
+                seconds >= start.toDouble() &&
+                (end == null || seconds < end.toDouble())
+            ) {
+                val path = (
+                    scene["path"] ?: scene["imagePath"] ?: scene["image_path"]
+                        ?: scene["background"] ?: scene["url"]
+                )?.toString()
+                if (!path.isNullOrBlank()) {
+                    val bitmap = backgroundCache[path]
+                        ?: BitmapFactory.decodeFile(path)?.also {
+                            backgroundCache[path] = it
+                        }
+                    if (bitmap != null) {
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                        val scale = max(
+                            WIDTH.toFloat() / bitmap.width,
+                            HEIGHT.toFloat() / bitmap.height
+                        )
+                        val width = bitmap.width * scale
+                        val height = bitmap.height * scale
+                        canvas.drawBitmap(
+                            bitmap,
+                            null,
+                            RectF(
+                                (WIDTH - width) / 2f,
+                                (HEIGHT - height) / 2f,
+                                (WIDTH + width) / 2f,
+                                (HEIGHT + height) / 2f
+                            ),
+                            paint
+                        )
+                        return
+                    }
+                }
+            }
+        }
+
+        canvas.drawColor(Color.rgb(190, 225, 250))
+    }
+
     private fun drawFrame(
         canvas: Canvas,
         seconds: Double,
         characters: List<*>,
-        bitmaps: Map<String, Bitmap>
+        bitmaps: Map<String, Bitmap>,
+        arguments: Map<String, Any?>
     ) {
-        canvas.drawColor(Color.rgb(190, 225, 250))
+        drawSceneBackground(canvas, seconds, arguments)
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         paint.color = Color.WHITE
-        canvas.drawCircle(1080f, 100f, 48f, paint)
+        canvas.drawCircle(WIDTH * 0.82f, HEIGHT * 0.08f, 48f, paint)
 
         paint.color = Color.rgb(105, 175, 105)
         canvas.drawRect(
@@ -832,6 +946,7 @@ class CartoonRenderer(private val context: Context) {
 
         val count = max(1, characters.size)
         val spacing = WIDTH.toFloat() / (count + 1)
+        val maxCharacterWidth = WIDTH.toFloat() * 0.72f / count
 
         characters.forEachIndexed { index, item ->
             val data = item as? Map<*, *> ?: emptyMap<Any, Any>()
@@ -844,13 +959,19 @@ class CartoonRenderer(private val context: Context) {
 
             val bitmap = bitmaps[id]
             val centerX = spacing * (index + 1)
-            val baseY = HEIGHT * 0.77f
+            val baseY = HEIGHT * 0.82f
 
             if (bitmap != null) {
+                val speaking = isSpeaking(data, seconds)
+                val mouthOpen = isMouthOpen(data, seconds)
+                val idleScale = if (speaking && mouthOpen == true) 0.985f else 1f
+                val idleOffset =
+                    kotlin.math.sin(seconds * 2.2 + index * 0.8).toFloat() *
+                    if (speaking) 2f else 4f
                 val scale = min(
-                    330f / bitmap.width,
-                    470f / bitmap.height
-                )
+                    maxCharacterWidth / bitmap.width,
+                    650f / bitmap.height
+                ) * idleScale
 
                 val width = bitmap.width * scale
                 val height = bitmap.height * scale
@@ -860,38 +981,35 @@ class CartoonRenderer(private val context: Context) {
                     null,
                     RectF(
                         centerX - width / 2f,
-                        baseY - height,
+                        baseY - height + idleOffset,
                         centerX + width / 2f,
-                        baseY
+                        baseY + idleOffset
                     ),
                     paint
                 )
             }
 
-            val mouthOpen = isMouthOpen(data, seconds)
+        }
+    }
 
-            if (mouthOpen != null) {
-                paint.color = Color.BLACK
+    private fun isSpeaking(
+        character: Map<*, *>,
+        seconds: Double
+    ): Boolean {
+        val ranges = character["speakingRanges"] as? List<*>
+            ?: return false
 
-                if (mouthOpen) {
-                    canvas.drawOval(
-                        centerX - 13f,
-                        baseY - 320f,
-                        centerX + 13f,
-                        baseY - 295f,
-                        paint
-                    )
-                } else {
-                    paint.strokeWidth = 5f
-                    canvas.drawLine(
-                        centerX - 12f,
-                        baseY - 305f,
-                        centerX + 12f,
-                        baseY - 305f,
-                        paint
-                    )
-                }
-            }
+        return ranges.any { item ->
+            val range = item as? Map<*, *> ?: return@any false
+            val start = (
+                range["start"] ?: range["startSeconds"] ?: range["start_seconds"]
+            ) as? Number
+            val end = (
+                range["end"] ?: range["endSeconds"] ?: range["end_seconds"]
+            ) as? Number
+            start != null && end != null &&
+                seconds >= start.toDouble() &&
+                seconds <= end.toDouble()
         }
     }
 

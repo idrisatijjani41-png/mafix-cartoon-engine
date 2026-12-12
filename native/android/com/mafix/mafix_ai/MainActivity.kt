@@ -38,6 +38,28 @@ class MainActivity : FlutterActivity() {
         ).also { methodChannel ->
             methodChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getAudioDuration" -> {
+                        val path = (call.arguments as? Map<*, *>)?.get("path")?.toString()
+                        if (path.isNullOrBlank()) {
+                            result.error("MISSING_PATH", "Audio file path is missing.", null)
+                            return@setMethodCallHandler
+                        }
+                        executor.execute {
+                            try {
+                                val duration = renderer?.getAudioDuration(path)
+                                    ?: throw IllegalStateException("Renderer is not ready")
+                                mainHandler.post { result.success(duration) }
+                            } catch (error: Exception) {
+                                mainHandler.post {
+                                    result.error(
+                                        "AUDIO_DURATION_FAILED",
+                                        error.message ?: "Could not inspect audio duration.",
+                                        null
+                                    )
+                                }
+                            }
+                        }
+                    }
                     "render" -> {
                         val arguments = call.arguments as? Map<String, Any?>
                         if (arguments == null) {
