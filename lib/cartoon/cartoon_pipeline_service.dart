@@ -172,7 +172,7 @@ class CartoonPipelineService {
         originalAudioDuration = await CartoonRenderer.getAudioDuration(
           audioPath: workingAudio.path,
         );
-        if (originalAudioDuration == null || originalAudioDuration <= 0) {
+        if (originalAudioDuration <= 0) {
           throw Exception('Ba a iya tantance tsawon ainihin audio ba.');
         }
 
