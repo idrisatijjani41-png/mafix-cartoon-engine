@@ -123,13 +123,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  // FIX: Android now opens all files.
+  // MP3, M4A and AAC are checked after selection.
   Future<void> _pickAudio() async {
     if (_busy || !_audioEnabled) return;
 
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['mp3', 'm4a', 'aac'],
+        type: FileType.any,
         allowMultiple: false,
         withData: true,
       );
@@ -139,7 +140,17 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final selected = result.files.single;
+
+      // Reject unsupported file extensions after selection.
+      if (!AudioFormatPolicy.isSupported(selected.name)) {
+        _showMessage(
+          'A saka MP3, M4A ko AAC audio kawai.',
+        );
+        return;
+      }
+
       final bytes = await _readAudioBytes(selected);
+
       final validationError = AudioFormatPolicy.validateRequest(
         audioEnabled: true,
         prompt: '',
@@ -160,7 +171,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _error = null;
       });
     } catch (e) {
-      _showMessage('An kasa karanta audio file ɗin. Sake zaɓar file: $e');
+      _showMessage(
+        'An kasa karanta audio file ɗin. Sake zaɓar file: $e',
+      );
     }
   }
 
@@ -184,6 +197,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final localPath =
         uri?.scheme == 'file' ? uri!.toFilePath() : path;
+
     return File(localPath).readAsBytes();
   }
 
@@ -201,23 +215,30 @@ class _HomeScreenState extends State<HomeScreen> {
     final bytes = _audioBytes;
 
     if (selected == null || bytes == null || bytes.isEmpty) {
-      throw Exception('Zaɓi audio file mai inganci kafin ka ci gaba.');
+      throw Exception(
+        'Zaɓi audio file mai inganci kafin ka ci gaba.',
+      );
     }
 
     final directory = await getTemporaryDirectory();
+
     final safeName = selected.name.replaceAll(
       RegExp(r'[^a-zA-Z0-9._-]'),
       '_',
     );
+
     final stagedFile = File(
       '${directory.path}/mafix_upload_'
       '${DateTime.now().microsecondsSinceEpoch}_$safeName',
     );
 
     await stagedFile.writeAsBytes(bytes, flush: true);
+
     if (await stagedFile.length() != bytes.length) {
       await stagedFile.delete();
-      throw Exception('Ba a iya shirya cikakken audio file ɗin ba.');
+      throw Exception(
+        'Ba a iya shirya cikakken audio file ɗin ba.',
+      );
     }
 
     return stagedFile;
@@ -228,6 +249,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final prompt = _promptController.text.trim();
     final validationError = _inputError;
+
     if (validationError != null) {
       setState(() => _error = validationError);
       return;
@@ -278,6 +300,7 @@ class _HomeScreenState extends State<HomeScreen> {
             : null,
         onJobCreated: (id) {
           if (!mounted) return;
+
           setState(() {
             _jobId = id;
             _stage = 'Request accepted';
@@ -285,10 +308,13 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         onJobStatus: (job) {
           if (!mounted) return;
+
           setState(() {
             _backendStatus = job['status']?.toString();
             _statusError = null;
+
             final status = _backendStatus?.toLowerCase();
+
             if (status == 'failed' ||
                 status == 'cancelled' ||
                 status == 'canceled') {
@@ -301,6 +327,7 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         onStatusError: (error) {
           if (!mounted) return;
+
           setState(() => _statusError = error);
         },
         onProgress: (stage, _) {
@@ -324,13 +351,16 @@ class _HomeScreenState extends State<HomeScreen> {
         _videoPath = output;
         _stage = 'Completed';
         _error = null;
+
         if (_audioEnabled) {
           _audioFile = null;
           _audioBytes = null;
         }
       });
 
-      if (!_audioEnabled) _promptController.clear();
+      if (!_audioEnabled) {
+        _promptController.clear();
+      }
 
       _showMessage('An ƙirƙiri MP4 cikin wayarka.');
     } catch (e) {
@@ -360,6 +390,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_startedAt != null) {
             _elapsed = DateTime.now().difference(_startedAt!);
           }
+
           _busy = false;
         });
       }
@@ -412,9 +443,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _formatSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
+
     if (bytes < 1024 * 1024) {
       return '${(bytes / 1024).toStringAsFixed(1)} KB';
     }
+
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
@@ -494,7 +527,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment:
+                                CrossAxisAlignment.start,
                             children: [
                               Text(
                                 selected.name,
@@ -694,7 +728,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             if (_inputError != null)
               Padding(
-                padding: const EdgeInsets.only(top: 6, left: 12),
+                padding: const EdgeInsets.only(
+                  top: 6,
+                  left: 12,
+                ),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -710,7 +747,10 @@ class _HomeScreenState extends State<HomeScreen> {
           _audioCard(),
           if (_audioEnabled && _inputError != null)
             Padding(
-              padding: const EdgeInsets.only(top: 4, left: 12),
+              padding: const EdgeInsets.only(
+                top: 4,
+                left: 12,
+              ),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
