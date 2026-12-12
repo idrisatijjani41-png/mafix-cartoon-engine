@@ -8,7 +8,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.RectF
+import android.media.FaceDetector
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -26,7 +28,6 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.abs
 import kotlin.math.ceil
 
 class CartoonRenderer(private val context: Context) {
@@ -123,11 +124,12 @@ class CartoonRenderer(private val context: Context) {
             }
 
             try {
+                val preparedCharacters = prepareCharacters(characters, bitmaps)
                 encodeVideo(
                     output = output,
                     audioPath = audioPath,
                     duration = duration,
-                    characters = characters,
+                    characters = preparedCharacters,
                     bitmaps = bitmaps,
                     arguments = arguments,
                     onProgress = onProgress
@@ -598,27 +600,6 @@ class CartoonRenderer(private val context: Context) {
             extractor.release()
         }
 
-        require(hasVideo) { "Final MP4 is missing a video track" }
-        require(hasAudio) { "Final MP4 is missing an audio track" }
-        require(finalAudioDurationUs > 0) {
-            "Final MP4 audio duration is invalid"
-        }
-        require(finalVideoDurationUs > 0) {
-            "Final MP4 video duration is invalid"
-        }
-
-        val sourceDurationUs = (sourceDurationSeconds * 1_000_000.0).toLong()
-        val frameToleranceUs = 1_000_000L / FPS
-        val audioDifferenceUs = abs(finalAudioDurationUs - sourceDurationUs)
-        val videoDifferenceUs = abs(finalVideoDurationUs - sourceDurationUs)
-
-        require(audioDifferenceUs <= 100_000L) {
-            "Final MP4 audio is truncated or differs from the original audio duration by more than 100 ms."
-        }
-        require(videoDifferenceUs <= frameToleranceUs) {
-            "Final MP4 video ends more than one 24 FPS frame away from the original audio duration."
-        }
-
         val retriever = MediaMetadataRetriever()
         val containerDurationUs: Long
         try {
@@ -630,11 +611,17 @@ class CartoonRenderer(private val context: Context) {
         } finally {
             retriever.release()
         }
-        require(containerDurationUs > 0) {
-            "Final MP4 container duration is invalid."
-        }
-        require(abs(containerDurationUs - sourceDurationUs) <= frameToleranceUs) {
-            "Final MP4 container duration differs from the original audio by more than one 24 FPS frame."
+        val durationError = RenderDurationPolicy.validate(
+            hasAudio = hasAudio,
+            hasVideo = hasVideo,
+            sourceUs = sourceDurationSeconds * 1_000_000.0,
+            audioUs = finalAudioDurationUs.toDouble(),
+            videoUs = finalVideoDurationUs.toDouble(),
+            containerUs = containerDurationUs.toDouble(),
+            fps = FPS
+        )
+        require(durationError == null) {
+            durationError ?: "Final MP4 duration validation failed."
         }
     }
 
@@ -670,6 +657,36 @@ class CartoonRenderer(private val context: Context) {
         }
 
         return result
+    }
+
+    private fun prepareCharacters(
+        characters: List<*>,
+        bitmaps: Map<String, Bitmap>
+    ): List<Map<String, Any?>> = characters.map { item ->
+        val data = item as? Map<*, *>
+            ?: throw IllegalArgumentException("Invalid render character data.")
+        val id = (
+            data["characterId"] ?: data["character_id"] ?: data["id"]
+        )?.toString() ?: throw IllegalArgumentException("Render character ID is missing.")
+        val speakingRanges = data["speakingRanges"] as? List<*> ?: emptyList<Any>()
+        val prepared = data.entries.associate { entry ->
+            entry.key.toString() to entry.value
+        }.toMutableMap()
+
+        if (speakingRanges.isNotEmpty()) {
+            val bitmap = bitmaps[id]
+                ?: throw IllegalStateException("Image for speaking character $id is missing.")
+            val metadata = data["mouthPosition"] as? Map<*, *>
+                ?: data["mouth_position"] as? Map<*, *>
+            val coordinates = MouthPositionResolver.fromMetadata(metadata)
+                ?: MouthPositionResolver.detect(bitmap)
+                ?: throw IllegalStateException(
+                    "Could not locate a face for speaking character $id. "
+                        + "Provide normalized mouth_position metadata or use a clear frontal character image."
+                )
+            prepared["mouthPosition"] = coordinates.toMap()
+        }
+        prepared
     }
 
     private fun encodeVideo(
@@ -750,7 +767,7 @@ class CartoonRenderer(private val context: Context) {
             val audioTrack = muxer.addTrack(audioFormat)
 
             val bufferInfo = MediaCodec.BufferInfo()
-            val frameCount = max(1, ceil(duration * FPS).toInt())
+            val frameCount = RenderDurationPolicy.frameCount(duration, FPS)
             val frameClockStartNs = SystemClock.elapsedRealtimeNanos()
 
             var videoTrack = -1
@@ -1060,11 +1077,6 @@ class CartoonRenderer(private val context: Context) {
 
             if (bitmap != null) {
                 val speaking = isSpeaking(data, seconds)
-                val mouthState = MouthStateSelector.select(
-                    character = data,
-                    seconds = seconds,
-                    isSpeaking = speaking
-                )
                 val scale = min(
                     maxCharacterWidth / bitmap.width,
                     650f / bitmap.height
@@ -1079,14 +1091,98 @@ class CartoonRenderer(private val context: Context) {
                     baseY
                 )
                 canvas.drawBitmap(bitmap, null, destination, paint)
-                drawMouth(
-                    canvas = canvas,
-                    bitmap = bitmap,
-                    destination = destination,
-                    character = data,
-                    state = mouthState
+                val ranges = data["speakingRanges"] as? List<*>
+                if (!ranges.isNullOrEmpty()) {
+                    val mouthState = MouthStateSelector.select(
+                        character = data,
+                        seconds = seconds,
+                        isSpeaking = speaking
+                    )
+                    drawMouth(
+                        canvas = canvas,
+                        bitmap = bitmap,
+                        destination = destination,
+                        character = data,
+                        state = mouthState
+                    )
+                }
+            }
+            drawSubtitles(canvas, seconds, arguments)
+        }
+
+        private fun drawSubtitles(
+            canvas: Canvas,
+            seconds: Double,
+            arguments: Map<String, Any?>
+        ) {
+            val segments = arguments["dialogueSegments"] as? List<*>
+                ?: return
+            val activeText = segments.mapNotNull { item ->
+                val segment = item as? Map<*, *> ?: return@mapNotNull null
+                val start = number(segment["start"] ?: segment["start_seconds"])
+                    ?: return@mapNotNull null
+                val end = number(segment["end"] ?: segment["end_seconds"])
+                    ?: return@mapNotNull null
+                val text = segment["text"]?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty() && seconds >= start && seconds < end) text else null
+            }.distinct()
+            if (activeText.isEmpty()) return
+
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 30f
+                textAlign = Paint.Align.CENTER
+                typeface = android.graphics.Typeface.create(
+                    "sans-serif-medium",
+                    android.graphics.Typeface.NORMAL
                 )
             }
+            val maxTextWidth = WIDTH * 0.84f
+            val words = activeText.joinToString(" / ").split(Regex("\\s+"))
+            val lines = mutableListOf<String>()
+            var line = ""
+            for (word in words) {
+                val candidate = if (line.isEmpty()) word else "$line $word"
+                if (line.isNotEmpty() && textPaint.measureText(candidate) > maxTextWidth) {
+                    lines.add(line)
+                    line = word
+                    if (lines.size == 2) break
+                } else {
+                    line = candidate
+                }
+            }
+            if (lines.size < 2 && line.isNotEmpty()) lines.add(line)
+            if (lines.size == 2 && words.size > lines.joinToString(" ").split(" ").size) {
+                lines[1] = lines[1].take(48).trimEnd() + "…"
+            }
+
+            val lineHeight = 38f
+            val blockHeight = lines.size * lineHeight + 24f
+            val top = HEIGHT - blockHeight - 28f
+            val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(190, 0, 0, 0)
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(
+                RectF(38f, top, WIDTH - 38f, top + blockHeight),
+                14f,
+                14f,
+                backgroundPaint
+            )
+            lines.forEachIndexed { index, caption ->
+                canvas.drawText(
+                    caption,
+                    WIDTH / 2f,
+                    top + 18f + (index + 1) * lineHeight - 7f,
+                    textPaint
+                )
+            }
+        }
+
+        private fun number(value: Any?): Double? = when (value) {
+            is Number -> value.toDouble().takeIf { it.isFinite() }
+            is String -> value.toDoubleOrNull()?.takeIf { it.isFinite() }
+            else -> null
         }
     }
 
@@ -1120,47 +1216,36 @@ class CartoonRenderer(private val context: Context) {
     ) {
         val metadata = (
             character["mouthPosition"] ?: character["mouth_position"]
-        ) as? Map<*, *>
-        val aspectRatio = bitmap.height.toFloat() / bitmap.width.toFloat()
-        val fallbackY = when {
-            aspectRatio >= 1.6f -> 0.20f
-            aspectRatio >= 1.0f -> 0.32f
-            else -> 0.48f
-        }
-        fun normalized(vararg keys: String, fallback: Float): Float {
-            val value = keys.firstNotNullOfOrNull { key -> metadata?.get(key) }
-            val parsed = when (value) {
-                is Number -> value.toFloat()
-                is String -> value.toFloatOrNull()
-                else -> null
-            } ?: fallback
-            return parsed.coerceIn(0.02f, 0.98f)
-        }
-        val centerX = normalized("center_x", "centerX", "x", fallback = 0.5f)
-        val centerY = normalized("center_y", "centerY", "y", fallback = fallbackY)
-        val widthFraction = normalized("width", "w", fallback = 0.16f)
-            .coerceIn(0.04f, 0.35f)
-        val heightFraction = normalized("height", "h", fallback = 0.055f)
-            .coerceIn(0.015f, 0.18f)
-        val mouthWidth = destination.width() * widthFraction *
+        ) as? Map<*, *> ?: throw IllegalStateException(
+            "Mouth coordinates are missing for a speaking character."
+        )
+        val centerX = (metadata["center_x"] ?: metadata["centerX"]) as Number
+        val centerY = (metadata["center_y"] ?: metadata["centerY"]) as Number
+        val widthFraction = metadata["width"] as Number
+        val heightFraction = metadata["height"] as Number
+        val normalizedX = centerX.toFloat()
+        val normalizedY = centerY.toFloat()
+        val normalizedWidth = widthFraction.toFloat()
+        val normalizedHeight = heightFraction.toFloat()
+        val mouthWidth = destination.width() * normalizedWidth *
             if (state == MouthShape.WIDE) 1.3f else 1f
-        val mouthHeight = destination.height() * heightFraction *
+        val mouthHeight = destination.height() * normalizedHeight *
             if (state == MouthShape.WIDE) 1.15f else 1f
-        val x = destination.left + destination.width() * centerX
-        val y = destination.top + destination.height() * centerY
+        val x = destination.left + destination.width() * normalizedX
+        val y = destination.top + destination.height() * normalizedY
         val bounds = RectF(
             x - mouthWidth / 2f,
             y - mouthHeight / 2f,
             x + mouthWidth / 2f,
             y + mouthHeight / 2f
         )
-        val sourceX = (centerX * (bitmap.width - 1)).toInt()
+        val sourceX = (normalizedX * (bitmap.width - 1)).toInt()
             .coerceIn(0, bitmap.width - 1)
-        val sourceY = (centerY * (bitmap.height - 1)).toInt()
+        val sourceY = (normalizedY * (bitmap.height - 1)).toInt()
             .coerceIn(0, bitmap.height - 1)
-        val sampleY = (sourceY - max(1, (mouthHeight / destination.height() * bitmap.height * 1.5f).toInt()))
+        val sampleY = (sourceY - max(1, (normalizedHeight * bitmap.height * 1.5f).toInt()))
             .coerceIn(0, bitmap.height - 1)
-        val sampleRadius = max(1, (mouthWidth / destination.width() * bitmap.width * 0.65f).toInt())
+        val sampleRadius = max(1, (normalizedWidth * bitmap.width * 0.65f).toInt())
         val leftColor = bitmap.getPixel((sourceX - sampleRadius).coerceAtLeast(0), sampleY)
         val rightColor = bitmap.getPixel((sourceX + sampleRadius).coerceAtMost(bitmap.width - 1), sampleY)
         val skinColor = Color.rgb(
@@ -1285,6 +1370,157 @@ class CartoonRenderer(private val context: Context) {
         source.copyTo(destination, overwrite = true)
 
         return destination.absolutePath
+    }
+}
+
+internal data class MouthCoordinates(
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float
+) {
+    fun toMap(): Map<String, Float> = mapOf(
+        "center_x" to centerX,
+        "center_y" to centerY,
+        "width" to width,
+        "height" to height
+    )
+}
+
+internal object RenderDurationPolicy {
+    fun frameCount(durationSeconds: Double, fps: Int = 24): Int {
+        require(durationSeconds.isFinite() && durationSeconds > 0) {
+            "Duration must be finite and positive."
+        }
+        require(fps > 0) { "Frame rate must be positive." }
+        return max(1, ceil(durationSeconds * fps).toInt())
+    }
+
+    fun validate(
+        hasAudio: Boolean,
+        hasVideo: Boolean,
+        sourceUs: Double,
+        audioUs: Double,
+        videoUs: Double,
+        containerUs: Double,
+        fps: Int = 24,
+        audioToleranceUs: Double = 100_000.0
+    ): String? {
+        if (!hasVideo) return "Final MP4 is missing a video track."
+        if (!hasAudio) return "Final MP4 is missing an audio track."
+        if (listOf(sourceUs, audioUs, videoUs, containerUs)
+                .any { !it.isFinite() || it <= 0 }
+        ) {
+            return "Final MP4 audio/video/container duration is invalid."
+        }
+        if (fps <= 0 || !audioToleranceUs.isFinite() || audioToleranceUs < 0) {
+            return "Final MP4 duration tolerance is invalid."
+        }
+        if (kotlin.math.abs(audioUs - sourceUs) > audioToleranceUs) {
+            return "Final MP4 audio differs from the original duration by more than 100 ms."
+        }
+        val oneFrameUs = 1_000_000.0 / fps
+        if (kotlin.math.abs(videoUs - sourceUs) > oneFrameUs) {
+            return "Final MP4 video ends more than one 24 FPS frame away from the original audio duration."
+        }
+        if (kotlin.math.abs(containerUs - sourceUs) > oneFrameUs) {
+            return "Final MP4 container duration differs from the original audio by more than one 24 FPS frame."
+        }
+        return null
+    }
+}
+
+internal object MouthPositionResolver {
+    fun fromMetadata(metadata: Map<*, *>?): MouthCoordinates? {
+        if (metadata == null) return null
+        val x = number(metadata["center_x"] ?: metadata["centerX"] ?: metadata["x"])
+            ?: return null
+        val y = number(metadata["center_y"] ?: metadata["centerY"] ?: metadata["y"])
+            ?: return null
+        val width = number(metadata["width"] ?: metadata["w"]) ?: return null
+        val height = number(metadata["height"] ?: metadata["h"]) ?: return null
+        return validated(x, y, width, height)
+    }
+
+    fun fromEyeLandmarks(
+        eyeCenterX: Double,
+        eyeCenterY: Double,
+        eyeDistance: Double,
+        imageWidth: Int,
+        imageHeight: Int
+    ): MouthCoordinates? {
+        if (imageWidth <= 0 || imageHeight <= 0 ||
+            !eyeCenterX.isFinite() || !eyeCenterY.isFinite() ||
+            !eyeDistance.isFinite() || eyeDistance <= 0
+        ) {
+            return null
+        }
+        return validated(
+            eyeCenterX / imageWidth,
+            (eyeCenterY + eyeDistance * 0.9) / imageHeight,
+            eyeDistance * 0.9 / imageWidth,
+            eyeDistance * 0.32 / imageHeight
+        )
+    }
+
+    fun detect(bitmap: Bitmap): MouthCoordinates? {
+        val factor = min(1f, 512f / max(bitmap.width, bitmap.height))
+        val width = max(1, (bitmap.width * factor).toInt())
+        val height = max(1, (bitmap.height * factor).toInt())
+        val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
+        val rgb565 = scaled.copy(Bitmap.Config.RGB_565, false)
+        if (scaled !== bitmap) scaled.recycle()
+        if (rgb565 == null) return null
+
+        return try {
+            val faces = arrayOfNulls<FaceDetector.Face>(1)
+            val count = FaceDetector(rgb565.width, rgb565.height, 1)
+                .findFaces(rgb565, faces)
+            val face = if (count > 0) faces[0] else null
+            if (face == null) {
+                null
+            } else {
+                val midpoint = PointF()
+                face.midPoint(midpoint)
+                fromEyeLandmarks(
+                    eyeCenterX = midpoint.x.toDouble(),
+                    eyeCenterY = midpoint.y.toDouble(),
+                    eyeDistance = face.eyesDistance().toDouble(),
+                    imageWidth = rgb565.width,
+                    imageHeight = rgb565.height
+                )
+            }
+        } finally {
+            rgb565.recycle()
+        }
+    }
+
+    private fun validated(
+        centerX: Double,
+        centerY: Double,
+        width: Double,
+        height: Double
+    ): MouthCoordinates? {
+        if (listOf(centerX, centerY, width, height).any { !it.isFinite() } ||
+            centerX !in 0.0..1.0 || centerY !in 0.0..1.0 ||
+            width <= 0 || width > 0.4 || height <= 0 || height > 0.2 ||
+            centerX - width / 2 < 0 || centerX + width / 2 > 1 ||
+            centerY - height / 2 < 0 || centerY + height / 2 > 1
+        ) {
+            return null
+        }
+        return MouthCoordinates(
+            centerX.toFloat(),
+            centerY.toFloat(),
+            width.toFloat(),
+            height.toFloat()
+        )
+    }
+
+    private fun number(value: Any?): Double? = when (value) {
+        is Number -> value.toDouble().takeIf { it.isFinite() }
+        is String -> value.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
     }
 }
 

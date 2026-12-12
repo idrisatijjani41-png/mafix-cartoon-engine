@@ -248,6 +248,94 @@ class _HomeScreenState extends State<HomeScreen> {
     return stagedFile;
   }
 
+  Future<Map<String, String>?> _chooseSpeakerRoles(
+    Map<String, String> suggestions,
+  ) async {
+    const roleLabels = {
+      'husband': 'Husband',
+      'wife': 'Wife',
+      'char_husband': 'Character 3',
+    };
+    final selected = Map<String, String>.from(suggestions);
+    String? validationError;
+
+    return showDialog<Map<String, String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Assign detected voices'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Choose one character for each detected speaking voice. '
+                  'Characters without an assigned voice remain silent.',
+                ),
+                const SizedBox(height: 12),
+                for (final speakerId in suggestions.keys)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: DropdownButtonFormField<String>(
+                      value: selected[speakerId],
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: 'Detected voice: $speakerId',
+                        border: const OutlineInputBorder(),
+                      ),
+                      items: roleLabels.entries
+                          .map(
+                            (entry) => DropdownMenuItem<String>(
+                              value: entry.key,
+                              child: Text(entry.value),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (role) {
+                        if (role == null) return;
+                        setDialogState(() {
+                          selected[speakerId] = role;
+                          validationError = null;
+                        });
+                      },
+                    ),
+                  ),
+                if (validationError != null)
+                  Text(
+                    validationError!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (selected.values.toSet().length != selected.length) {
+                  setDialogState(() {
+                    validationError =
+                        'Assign a different character to each voice.';
+                  });
+                  return;
+                }
+                Navigator.of(dialogContext).pop(
+                  Map<String, String>.from(selected),
+                );
+              },
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _generate() async {
     if (_busy) return;
 
@@ -295,8 +383,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final output = await service.generate(
         prompt: _audioEnabled
-    ? 'Create a 2D cartoon using the uploaded original audio. Preserve original voices and dialogue. Match character lip movements to the speakers. Do not generate replacement speech.'
-    : prompt,
+            ? [
+                if (prompt.isNotEmpty) prompt,
+                'Create a 2D cartoon using the uploaded original audio. '
+                    'Preserve original voices and dialogue. Match character '
+                    'lip movements to the assigned speakers. Do not generate '
+                    'replacement speech.',
+              ].join('\n\n')
+            : prompt,
         targetSeconds: _seconds,
         originalAudio: stagedAudio,
         originalAudioFileName:
@@ -304,6 +398,7 @@ class _HomeScreenState extends State<HomeScreen> {
         originalAudioMimeType: _audioEnabled
             ? AudioFormatPolicy.mimeTypeFor(_audioFile!.name)
             : null,
+        onSpeakerAssignments: _audioEnabled ? _chooseSpeakerRoles : null,
         onJobCreated: (id) {
           if (!mounted) return;
 

@@ -84,6 +84,35 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Format Dart sources and export formatter patch
+        run: |
+          dart format \
+            lib/cartoon/audio_format_policy.dart \
+            lib/cartoon/cartoon_api.dart \
+            lib/cartoon/cartoon_models.dart \
+            lib/cartoon/cartoon_pipeline_service.dart \
+            lib/cartoon/speaker_diarization_service.dart \
+            lib/screens/home_screen.dart \
+            test/audio_generation_test.dart \
+            test/cartoon_models_test.dart
+          git diff --binary -- \
+            lib/cartoon/audio_format_policy.dart \
+            lib/cartoon/cartoon_api.dart \
+            lib/cartoon/cartoon_models.dart \
+            lib/cartoon/cartoon_pipeline_service.dart \
+            lib/cartoon/speaker_diarization_service.dart \
+            lib/screens/home_screen.dart \
+            test/audio_generation_test.dart \
+            test/cartoon_models_test.dart \
+            > /tmp/mafix-dart-format.patch
+
+      - name: Upload formatter patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAFIX-Dart-Format-Patch
+          path: /tmp/mafix-dart-format.patch
+          if-no-files-found: error
+
       - name: Configure plugin compile SDK
         run: |
           python3 - <<'PY'
@@ -117,6 +146,27 @@ jobs:
             mkdir -p android/app/src/main/kotlin/com/mafix/mafix_ai
             cp native/android/com/mafix/mafix_ai/*.kt \
               android/app/src/main/kotlin/com/mafix/mafix_ai/
+          fi
+          if [ -d native/android/test/com/mafix/mafix_ai ]; then
+            mkdir -p android/app/src/test/kotlin/com/mafix/mafix_ai
+            cp native/android/test/com/mafix/mafix_ai/*.kt \
+              android/app/src/test/kotlin/com/mafix/mafix_ai/
+            python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("android/app/build.gradle.kts")
+          content = path.read_text()
+          dependency = '    testImplementation("junit:junit:4.13.2")'
+          if dependency not in content:
+              if "dependencies {" not in content:
+                  raise SystemExit("Could not find app dependencies block.")
+              content = content.replace(
+                  "dependencies {",
+                  "dependencies {\n" + dependency,
+                  1
+              )
+              path.write_text(content)
+          PY
           fi
 
       - name: Ensure Android permissions
@@ -152,6 +202,9 @@ jobs:
 
       - name: Run tests
         run: flutter test
+
+      - name: Run native renderer unit tests
+        run: cd android && ./gradlew app:testDebugUnitTest
 
       - name: Build ARM64 split APK
         run: |

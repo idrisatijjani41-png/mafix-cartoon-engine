@@ -16,6 +16,8 @@ typedef CartoonProgressCallback = void Function(String stage, double progress);
 
 typedef CartoonJobCallback = void Function(String jobId);
 typedef CartoonJobStatusCallback = void Function(Map<String, dynamic> job);
+typedef CartoonSpeakerAssignmentCallback =
+    Future<Map<String, String>?> Function(Map<String, String> suggestions);
 
 class CartoonPipelineService {
   final String ownerKey;
@@ -39,6 +41,7 @@ class CartoonPipelineService {
     CartoonJobCallback? onJobCreated,
     CartoonJobStatusCallback? onJobStatus,
     void Function(String error)? onStatusError,
+    CartoonSpeakerAssignmentCallback? onSpeakerAssignments,
   }) async {
     final api = CartoonApi(ownerKey: ownerKey);
 
@@ -231,9 +234,21 @@ class CartoonPipelineService {
         throw Exception('Akwai dialogue segment mara speaker ID.');
       }
 
-      final speakerRoles = workingAudio == null
+      var speakerRoles = workingAudio == null
           ? _makeSpeakerRoles(segments)
           : _makeDiarizedSpeakerRoles(segments, detectedSpeakers ?? const []);
+      if (workingAudio != null && onSpeakerAssignments != null) {
+        final selected = await onSpeakerAssignments(
+          Map.unmodifiable(speakerRoles),
+        );
+        if (selected == null) {
+          throw StateError('Speaker-to-character assignment was cancelled.');
+        }
+        speakerRoles = SpeakerDiarizationService.validateRoleAssignments(
+          detectedSpeakers: speakerRoles,
+          assignments: selected,
+        );
+      }
 
       _progress(onProgress, 'Ana haɗa speakers da characters...', 0.47);
 
@@ -533,6 +548,15 @@ class CartoonPipelineService {
           'durationSeconds': duration,
           'characters': renderCharacters,
           'timeline': manifest.timeline,
+          'dialogueSegments': segments
+              .map(
+                (segment) => {
+                  'text': segment.text,
+                  'start': segment.start,
+                  'end': segment.end,
+                },
+              )
+              .toList(),
           'renderManifest': manifest.raw,
           'animation': animation.raw,
           'scenes': _extractScenes(manifest.raw),

@@ -114,6 +114,26 @@ class SpeakerDiarizationService {
     return {for (var i = 0; i < stable.length; i++) stable[i]: roles[i]};
   }
 
+  static Map<String, String> validateRoleAssignments({
+    required Map<String, String> detectedSpeakers,
+    required Map<String, String> assignments,
+  }) {
+    const supportedRoles = {'husband', 'wife', 'char_husband'};
+    if (assignments.length != detectedSpeakers.length ||
+        !assignments.keys.toSet().containsAll(detectedSpeakers.keys)) {
+      throw ArgumentError(
+        'Every detected speaker must be assigned to exactly one character.',
+      );
+    }
+    if (assignments.values.any((role) => !supportedRoles.contains(role))) {
+      throw ArgumentError('Speaker assignments contain an unsupported role.');
+    }
+    if (assignments.values.toSet().length != assignments.length) {
+      throw ArgumentError('Each detected speaker must use a different character.');
+    }
+    return Map.unmodifiable(assignments);
+  }
+
   /// Selects the diarized speaker with the greatest temporal overlap.
   /// An exact overlap tie is ambiguous and deliberately returns null.
   static String? speakerForInterval({

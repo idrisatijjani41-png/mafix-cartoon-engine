@@ -201,4 +201,29 @@ void main() {
       );
     });
   });
+
+  test('speaker role choices map each detected voice to one character', () {
+    final detected = {'speaker_0': 'husband', 'speaker_1': 'wife'};
+    expect(
+      SpeakerDiarizationService.validateRoleAssignments(
+        detectedSpeakers: detected,
+        assignments: {'speaker_0': 'wife', 'speaker_1': 'husband'},
+      ),
+      {'speaker_0': 'wife', 'speaker_1': 'husband'},
+    );
+    expect(
+      () => SpeakerDiarizationService.validateRoleAssignments(
+        detectedSpeakers: detected,
+        assignments: {'speaker_0': 'wife', 'speaker_1': 'wife'},
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => SpeakerDiarizationService.validateRoleAssignments(
+        detectedSpeakers: detected,
+        assignments: {'speaker_0': 'wife'},
+      ),
+      throwsArgumentError,
+    );
+  });
 }
