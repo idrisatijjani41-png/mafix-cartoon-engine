@@ -179,7 +179,11 @@ class CartoonOutput {
   });
 
   factory CartoonOutput.fromJson(Map<String, dynamic> json) {
-    final segmentItems = _list(json['segments'] ?? json['dialogue_segments']);
+    final segmentItems = _list(
+  json['segments'] ??
+  json['dialogue_segments'] ??
+  json['timeline'],
+);
     final characterItems = _list(json['characters'] ?? json['cast']);
     return CartoonOutput(
       jobId: _string(json['job_id'] ?? json['id']),
