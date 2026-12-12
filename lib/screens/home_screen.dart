@@ -290,7 +290,9 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final output = await service.generate(
-        prompt: _audioEnabled ? '' : prompt,
+        prompt: _audioEnabled
+    ? 'Create a 2D cartoon using the uploaded original audio. Preserve original voices and dialogue. Match character lip movements to the speakers. Do not generate replacement speech.'
+    : prompt,
         targetSeconds: _seconds,
         originalAudio: stagedAudio,
         originalAudioFileName:
