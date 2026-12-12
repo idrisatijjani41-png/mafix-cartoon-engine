@@ -5,6 +5,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
+
+import 'audio_format_policy.dart';
 
 String? _nonEmptyString(Object? value) {
   if (value is! String) {
@@ -41,7 +44,7 @@ class CartoonApi {
   static const String baseUrl =
       'https://mafix-cartoon-engine.idrisatijjani41.workers.dev';
 
-  static const int maxAudioBytes = 12 * 1024 * 1024;
+  static const int maxAudioBytes = AudioFormatPolicy.maxAudioBytes;
 
   final String ownerKey;
   final http.Client _client;
@@ -149,33 +152,44 @@ class CartoonApi {
     required String prompt,
     required int targetSeconds,
     File? audioFile,
+    String? audioFileName,
+    String? audioMimeType,
     String style = 'flat 2D cartoon',
-    String audioMode = 'original',
+    String audioMode = 'generated_tts',
   }) async {
-    if (prompt.trim().length < 8) {
-      throw Exception('Prompt must contain at least 8 characters.');
-    }
-
     if (targetSeconds <= 0) {
       throw Exception('Invalid target video duration.');
     }
+
+    if (audioFile == null && audioMode == 'original') {
+      throw Exception('Original-audio mode requires an audio file.');
+    }
+
+    if (audioFile != null && audioMode != 'original') {
+      throw Exception('Uploaded audio must use original-audio mode.');
+    }
+
+    var fileSize = 0;
+    var fileName = audioFileName;
 
     if (audioFile != null) {
       if (!await audioFile.exists()) {
         throw Exception('Audio file was not found.');
       }
 
-      final fileSize = await audioFile.length();
+      fileSize = await audioFile.length();
+      fileName ??= audioFile.uri.pathSegments.last;
+    }
 
-      if (fileSize <= 0) {
-        throw Exception('Audio file is empty.');
-      }
+    final validationError = AudioFormatPolicy.validateRequest(
+      audioEnabled: audioFile != null,
+      prompt: prompt,
+      audioFileName: fileName,
+      audioBytes: fileSize,
+    );
 
-      if (fileSize > maxAudioBytes) {
-        throw Exception(
-          'Audio ya wuce 12MB. Rage girman audio kafin ka sake gwadawa.',
-        );
-      }
+    if (validationError != null) {
+      throw Exception(validationError);
     }
 
     final request = http.MultipartRequest(
@@ -196,6 +210,10 @@ class CartoonApi {
         await http.MultipartFile.fromPath(
           'audio',
           audioFile.path,
+          filename: fileName,
+          contentType: MediaType.parse(
+            audioMimeType ?? AudioFormatPolicy.mimeTypeFor(fileName!),
+          ),
         ),
       );
     }
@@ -204,9 +222,8 @@ class CartoonApi {
         .send(request)
         .timeout(const Duration(minutes: 5));
 
-    final response = await http.Response.fromStream(
-      streamedResponse,
-    );
+    final response = await http.Response.fromStream(streamedResponse)
+        .timeout(const Duration(minutes: 5));
 
     return _checkResponse(response);
   }

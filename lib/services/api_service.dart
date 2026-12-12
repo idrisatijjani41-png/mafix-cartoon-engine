@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
+import '../cartoon/audio_format_policy.dart';
 import '../models/mafix_job.dart';
 
 class ApiException implements Exception {
@@ -248,9 +250,17 @@ class ApiService {
   }) async {
     final text = prompt.trim();
 
-    if (text.length < 8 || text.length > 4000) {
+    final audioSize = audioFile.bytes?.length ?? audioFile.size;
+    final validationError = AudioFormatPolicy.validateRequest(
+      audioEnabled: true,
+      prompt: text,
+      audioFileName: audioFile.name,
+      audioBytes: audioSize,
+    );
+
+    if (validationError != null) {
       throw ApiException(
-        'Prompt ya zama tsakanin haruffa 8 zuwa 4000.',
+        validationError,
         400,
       );
     }
@@ -269,6 +279,17 @@ class ApiService {
       );
     }
 
+    final path = audioFile.path;
+    final pathUri = path == null ? null : Uri.tryParse(path);
+    if (audioFile.bytes == null &&
+        pathUri?.scheme == 'content') {
+      throw ApiException(
+        'Ba a iya karanta content URI ba. Sake zaɓar audio file.',
+        400,
+      );
+    }
+
+    final mimeType = AudioFormatPolicy.mimeTypeFor(audioFile.name);
     final headers = await _headers();
 
     final uri = Uri.parse('$baseUrl/v1/jobs');
@@ -290,14 +311,16 @@ class ApiService {
           'audio',
           audioFile.bytes!,
           filename: audioFile.name,
+          contentType: MediaType.parse(mimeType),
         ),
       );
     } else {
       request.files.add(
         await http.MultipartFile.fromPath(
           'audio',
-          audioFile.path!,
+          path!,
           filename: audioFile.name,
+          contentType: MediaType.parse(mimeType),
         ),
       );
     }

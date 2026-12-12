@@ -1,8 +1,10 @@
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'audio_format_policy.dart';
 import 'cartoon_api.dart';
 import 'cartoon_models.dart';
 import 'cartoon_renderer.dart';
@@ -13,6 +15,9 @@ typedef CartoonProgressCallback = void Function(
 );
 
 typedef CartoonJobCallback = void Function(String jobId);
+typedef CartoonJobStatusCallback = void Function(
+  Map<String, dynamic> job,
+);
 
 class CartoonPipelineService {
   final String ownerKey;
@@ -30,13 +35,20 @@ class CartoonPipelineService {
     required String prompt,
     required int targetSeconds,
     File? originalAudio,
+    String? originalAudioFileName,
+    String? originalAudioMimeType,
     CartoonProgressCallback? onProgress,
     CartoonJobCallback? onJobCreated,
+    CartoonJobStatusCallback? onJobStatus,
+    void Function(String error)? onStatusError,
   }) async {
     final api = CartoonApi(ownerKey: ownerKey);
 
     File? workingAudio;
     File? generatedAudio;
+    Timer? statusTimer;
+    Future<void>? activeStatusPoll;
+    String? backendFailure;
 
     try {
       final directory = await getTemporaryDirectory();
@@ -52,15 +64,17 @@ class CartoonPipelineService {
           throw Exception('Audio dole ya kasance ƙasa da 12 MB.');
         }
 
-        final extension =
-            originalAudio.path.split('.').last.toLowerCase();
+        final fileName = originalAudioFileName ??
+            originalAudio.uri.pathSegments.last;
+        final extension = fileName.split('.').last.toLowerCase();
 
-        if (extension != 'aac' && extension != 'm4a') {
-          throw Exception('A saka AAC ko M4A audio kawai.');
+        if (!AudioFormatPolicy.isSupported(fileName)) {
+          throw Exception('A saka MP3, AAC ko M4A audio kawai.');
         }
 
         workingAudio = File(
-          '${directory.path}/mafix_original_${DateTime.now().microsecondsSinceEpoch}.$extension',
+          '${directory.path}/mafix_original_'
+          '${DateTime.now().microsecondsSinceEpoch}.$extension',
         );
 
         await originalAudio.copy(workingAudio.path);
@@ -72,12 +86,54 @@ class CartoonPipelineService {
         prompt: prompt.trim(),
         targetSeconds: targetSeconds,
         audioFile: workingAudio,
+        audioFileName: originalAudioFileName,
+        audioMimeType: originalAudioMimeType,
         style: 'flat 2D cartoon',
         audioMode: workingAudio == null ? 'generated_tts' : 'original',
       );
 
       final jobId = api.extractJobId(created);
       onJobCreated?.call(jobId);
+      onJobStatus?.call(_jobSnapshot(created));
+
+      Future<void> pollJobStatus() async {
+        try {
+          final response = await api.getJob(jobId);
+          final job = _jobSnapshot(response);
+          if (job.isEmpty) return;
+
+          onJobStatus?.call(job);
+
+          final status = job['status']?.toString().toLowerCase();
+          if (status == 'failed' ||
+              status == 'cancelled' ||
+              status == 'canceled') {
+            backendFailure = job['error']?.toString() ??
+                job['message']?.toString() ??
+                'Backend job status: $status';
+          }
+        } catch (error) {
+          onStatusError?.call(error.toString());
+        }
+      }
+
+      void scheduleStatusPoll() {
+        if (activeStatusPoll != null) return;
+
+        final poll = pollJobStatus();
+        activeStatusPoll = poll;
+        unawaited(poll.whenComplete(() {
+          if (identical(activeStatusPoll, poll)) {
+            activeStatusPoll = null;
+          }
+        }));
+      }
+
+      scheduleStatusPoll();
+      statusTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => scheduleStatusPoll(),
+      );
 
       File audioForRender;
 
@@ -88,6 +144,7 @@ class CartoonPipelineService {
           api: api,
           jobId: jobId,
           onProgress: onProgress,
+          onJobStatus: onJobStatus,
         );
 
         _progress(
@@ -378,6 +435,10 @@ class CartoonPipelineService {
         throw Exception('Babu characters da za a iya render.');
       }
 
+      if (backendFailure != null) {
+        throw Exception(backendFailure);
+      }
+
       final duration = animation.durationSeconds > 0
           ? animation.durationSeconds
           : targetSeconds.toDouble();
@@ -416,6 +477,11 @@ class CartoonPipelineService {
         throw Exception('Ba a samar da MP4 mai inganci ba.');
       }
 
+      if (backendFailure != null) {
+        await outputFile.delete();
+        throw Exception(backendFailure);
+      }
+
       _progress(
         onProgress,
         'An kammala ƙirƙirar MP4.',
@@ -424,6 +490,8 @@ class CartoonPipelineService {
 
       return output;
     } finally {
+      statusTimer?.cancel();
+      await activeStatusPoll;
       CartoonRenderer.setProgressListener(null);
       await api.close();
 
@@ -443,11 +511,16 @@ class CartoonPipelineService {
     required CartoonApi api,
     required String jobId,
     CartoonProgressCallback? onProgress,
+    CartoonJobStatusCallback? onJobStatus,
   }) async {
     const maxSteps = 80;
 
     for (var step = 0; step < maxSteps; step++) {
       final response = await api.buildJob(jobId);
+      final jobSnapshot = _jobSnapshot(response);
+      if (jobSnapshot.isNotEmpty) {
+        onJobStatus?.call(jobSnapshot);
+      }
 
       if (response['ok'] == false) {
         throw Exception(
@@ -522,6 +595,22 @@ class CartoonPipelineService {
       'Build bai kammala ba bayan matakai 80. '
       'An dakatar domin kada app ya ci gaba ba iyaka.',
     );
+  }
+
+  Map<String, dynamic> _jobSnapshot(
+    Map<String, dynamic> response,
+  ) {
+    dynamic value = response['job'] ?? response['data'];
+
+    if (value is Map && value['job'] is Map) {
+      value = value['job'];
+    }
+
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+
+    return response;
   }
 
   Map<String, String> _makeSpeakerRoles(

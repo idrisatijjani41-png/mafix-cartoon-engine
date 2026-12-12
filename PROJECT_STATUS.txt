@@ -23,9 +23,11 @@ FLUTTER APP
 [✓] Secure Owner Key storage
 [✓] Cartoon prompt input
 [✓] Video duration selection
+[✓] Conditional prompt-only and audio-only validation
 [✓] Audio file picker
-[✓] Audio file size and format validation
-[✓] Multipart audio upload client prepared
+[✓] Android byte-backed MP3, M4A and AAC selection
+[✓] Audio file size, extension and MIME validation
+[✓] Original-filename multipart audio client prepared
 [✓] Create generation job request
 [✓] Retrieve job status
 [✓] Display generation progress
@@ -62,8 +64,16 @@ VIDEO REQUIREMENTS
 BACKEND STATUS
 Backend uses Cloudflare Workers and Durable Object SQLite.
 
-The current backend accepts JSON job creation.
-It does not yet support the new Flutter multipart audio request.
+The Flutter client targets POST /v1/jobs with the existing multipart
+contract: a JSON "meta" field (prompt, target_seconds, style) and an
+optional "audio" file. Requests use the configured Owner Key headers.
+
+The current production Worker status recorded for this project says it
+accepts JSON job creation but does not yet support the Flutter multipart
+audio request. Audio upload and prompt-mode compatibility therefore remain
+unverified against production; do not report either as working until tested.
+The current client/Android renderer format policy is limited to MP3, M4A
+and AAC; WAV, OGG and FLAC are not enabled without verified support.
 
 The current manifest may contain separate generated clips.
 A complete MP4 assembly and download endpoint are not yet confirmed.

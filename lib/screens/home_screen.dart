@@ -1,11 +1,14 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path_provider/path_provider.dart';
 
+import '../cartoon/audio_format_policy.dart';
 import '../cartoon/cartoon_api.dart';
 import '../cartoon/cartoon_pipeline_service.dart';
 import '../cartoon/cartoon_renderer.dart';
@@ -26,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
       TextEditingController();
 
   PlatformFile? _audioFile;
+  Uint8List? _audioBytes;
 
   bool _audioEnabled = false;
   bool _busy = false;
@@ -34,11 +38,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   int _seconds = 60;
 
-  double _progress = 0;
-
   String _stage = 'Ready';
   String? _error;
   String? _jobId;
+  String? _backendStatus;
+  String? _statusError;
   String? _videoPath;
   String? _savedPath;
 
@@ -46,6 +50,15 @@ class _HomeScreenState extends State<HomeScreen> {
   Duration _elapsed = Duration.zero;
 
   Timer? _clock;
+
+  String? get _inputError => AudioFormatPolicy.validateRequest(
+        audioEnabled: _audioEnabled,
+        prompt: _promptController.text,
+        audioFileName: _audioFile?.name,
+        audioBytes: _audioBytes?.length,
+      );
+
+  bool get _canGenerate => !_busy && _inputError == null;
 
   @override
   void initState() {
@@ -115,9 +128,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.audio,
+        type: FileType.custom,
+        allowedExtensions: const ['mp3', 'm4a', 'aac'],
         allowMultiple: false,
-        withData: false,
+        withData: true,
       );
 
       if (!mounted || result == null || result.files.isEmpty) {
@@ -125,33 +139,52 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final selected = result.files.single;
-      final extension = (selected.extension ?? '').toLowerCase();
+      final bytes = await _readAudioBytes(selected);
+      final validationError = AudioFormatPolicy.validateRequest(
+        audioEnabled: true,
+        prompt: '',
+        audioFileName: selected.name,
+        audioBytes: bytes.length,
+      );
 
-      if (extension != 'aac' && extension != 'm4a') {
-        _showMessage('A saka AAC ko M4A audio kawai.');
+      if (validationError != null) {
+        _showMessage(validationError);
         return;
       }
 
-      if (selected.path == null || selected.path!.isEmpty) {
-        _showMessage('Ba a iya karanta audio file ɗin ba.');
-        return;
-      }
-
-      if (selected.size <= 0 ||
-          selected.size > 12 * 1024 * 1024) {
-        _showMessage('Audio dole ya kasance ƙasa da 12 MB.');
-        return;
-      }
+      if (!mounted) return;
 
       setState(() {
         _audioFile = selected;
+        _audioBytes = bytes;
         _error = null;
       });
     } catch (e) {
-      setState(() {
-        _error = 'An kasa zaɓar audio: $e';
-      });
+      _showMessage('An kasa karanta audio file ɗin. Sake zaɓar file: $e');
     }
+  }
+
+  Future<Uint8List> _readAudioBytes(PlatformFile selected) async {
+    final bytes = selected.bytes;
+    if (bytes != null) return bytes;
+
+    final path = selected.path;
+    if (path == null || path.trim().isEmpty) {
+      throw const FormatException(
+        'Android bai bayar da bytes ko hanyar file ba.',
+      );
+    }
+
+    final uri = Uri.tryParse(path);
+    if (uri?.scheme == 'content') {
+      throw const FormatException(
+        'Ba a iya karanta content URI. Sake zaɓar file ɗin.',
+      );
+    }
+
+    final localPath =
+        uri?.scheme == 'file' ? uri!.toFilePath() : path;
+    return File(localPath).readAsBytes();
   }
 
   void _setAudio(bool value) {
@@ -159,52 +192,61 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _audioEnabled = value;
-
-      if (!value) {
-        _audioFile = null;
-      }
-
       _error = null;
     });
+  }
+
+  Future<File> _stageAudioForGeneration() async {
+    final selected = _audioFile;
+    final bytes = _audioBytes;
+
+    if (selected == null || bytes == null || bytes.isEmpty) {
+      throw Exception('Zaɓi audio file mai inganci kafin ka ci gaba.');
+    }
+
+    final directory = await getTemporaryDirectory();
+    final safeName = selected.name.replaceAll(
+      RegExp(r'[^a-zA-Z0-9._-]'),
+      '_',
+    );
+    final stagedFile = File(
+      '${directory.path}/mafix_upload_'
+      '${DateTime.now().microsecondsSinceEpoch}_$safeName',
+    );
+
+    await stagedFile.writeAsBytes(bytes, flush: true);
+    if (await stagedFile.length() != bytes.length) {
+      await stagedFile.delete();
+      throw Exception('Ba a iya shirya cikakken audio file ɗin ba.');
+    }
+
+    return stagedFile;
   }
 
   Future<void> _generate() async {
     if (_busy) return;
 
     final prompt = _promptController.text.trim();
-
-    if (prompt.length < 8) {
-      setState(() {
-        _error = 'Rubuta prompt mai aƙalla haruffa 8.';
-      });
-      return;
-    }
-
-    if (prompt.length > 4000) {
-      setState(() {
-        _error = 'Prompt ya wuce haruffa 4000.';
-      });
-      return;
-    }
-
-    if (_audioEnabled && _audioFile == null) {
-      setState(() {
-        _error = 'Audio yana ON. Ka zaɓi audio file.';
-      });
+    final validationError = _inputError;
+    if (validationError != null) {
+      setState(() => _error = validationError);
       return;
     }
 
     setState(() {
       _busy = true;
-      _progress = 0;
-      _stage = 'Ana fara aikin...';
+      _stage = 'Waiting';
       _error = null;
       _jobId = null;
+      _backendStatus = null;
+      _statusError = null;
       _videoPath = null;
       _savedPath = null;
       _elapsed = Duration.zero;
       _startedAt = DateTime.now();
     });
+
+    File? stagedAudio;
 
     try {
       final key = await _storage.read(
@@ -221,22 +263,57 @@ class _HomeScreenState extends State<HomeScreen> {
         ownerKey: key.trim(),
       );
 
+      if (_audioEnabled) {
+        stagedAudio = await _stageAudioForGeneration();
+      }
+
       final output = await service.generate(
-        prompt: prompt,
+        prompt: _audioEnabled ? '' : prompt,
         targetSeconds: _seconds,
-        originalAudio: _audioEnabled
-            ? File(_audioFile!.path!)
+        originalAudio: stagedAudio,
+        originalAudioFileName:
+            _audioEnabled ? _audioFile!.name : null,
+        originalAudioMimeType: _audioEnabled
+            ? AudioFormatPolicy.mimeTypeFor(_audioFile!.name)
             : null,
         onJobCreated: (id) {
           if (!mounted) return;
-          setState(() => _jobId = id);
+          setState(() {
+            _jobId = id;
+            _stage = 'Request accepted';
+          });
         },
-        onProgress: (stage, progress) {
+        onJobStatus: (job) {
+          if (!mounted) return;
+          setState(() {
+            _backendStatus = job['status']?.toString();
+            _statusError = null;
+            final status = _backendStatus?.toLowerCase();
+            if (status == 'failed' ||
+                status == 'cancelled' ||
+                status == 'canceled') {
+              _stage = 'Failed';
+              _error = job['error']?.toString() ??
+                  job['message']?.toString() ??
+                  _backendStatus;
+            }
+          });
+        },
+        onStatusError: (error) {
+          if (!mounted) return;
+          setState(() => _statusError = error);
+        },
+        onProgress: (stage, _) {
           if (!mounted) return;
 
           setState(() {
-            _stage = stage;
-            _progress = progress;
+            if (_jobId == null) {
+              _stage = 'Waiting';
+            } else if (stage.toLowerCase().contains('render')) {
+              _stage = 'Rendering';
+            } else if (_stage != 'Failed') {
+              _stage = 'Processing';
+            }
           });
         },
       );
@@ -245,12 +322,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _videoPath = output;
-        _progress = 1;
-        _stage = 'An kammala ƙirƙirar MP4.';
-        _audioFile = null;
+        _stage = 'Completed';
+        _error = null;
+        if (_audioEnabled) {
+          _audioFile = null;
+          _audioBytes = null;
+        }
       });
 
-      _promptController.clear();
+      if (!_audioEnabled) _promptController.clear();
 
       _showMessage('An ƙirƙiri MP4 cikin wayarka.');
     } catch (e) {
@@ -258,11 +338,28 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _error = e.toString();
-        _stage = 'Aikin bai kammala ba.';
+        _stage = 'Failed';
       });
     } finally {
+      if (stagedAudio != null) {
+        try {
+          if (await stagedAudio.exists()) {
+            await stagedAudio.delete();
+          }
+        } catch (cleanupError) {
+          if (mounted) {
+            _showMessage(
+              'Could not remove temporary audio file: $cleanupError',
+            );
+          }
+        }
+      }
+
       if (mounted) {
         setState(() {
+          if (_startedAt != null) {
+            _elapsed = DateTime.now().difference(_startedAt!);
+          }
           _busy = false;
         });
       }
@@ -311,6 +408,14 @@ class _HomeScreenState extends State<HomeScreen> {
         (duration.inSeconds % 60).toString().padLeft(2, '0');
 
     return '$minutes:$seconds';
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
   void _showMessage(String message) {
@@ -381,27 +486,64 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 )
               else
-                Row(
+                Column(
                   children: [
-                    const Icon(Icons.audio_file, size: 30),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        selected.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    Row(
+                      children: [
+                        const Icon(Icons.audio_file, size: 30),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                selected.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                _formatSize(
+                                  _audioBytes?.length ?? selected.size,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove audio',
+                          onPressed: _busy
+                              ? null
+                              : () {
+                                  setState(() {
+                                    _audioFile = null;
+                                    _audioBytes = null;
+                                    _error = null;
+                                  });
+                                },
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      onPressed: _busy
-                          ? null
-                          : () {
-                              setState(() => _audioFile = null);
-                            },
-                      icon: const Icon(Icons.close),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _pickAudio,
+                        icon: const Icon(Icons.swap_horiz),
+                        label: const Text('REPLACE AUDIO'),
+                      ),
                     ),
                   ],
                 ),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'MP3, M4A, AAC · maximum 12 MB',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
             ],
           ],
         ),
@@ -434,15 +576,26 @@ class _HomeScreenState extends State<HomeScreen> {
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(height: 12),
-            LinearProgressIndicator(
-              value: _progress.clamp(0.0, 1.0),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '${(_progress * 100).toStringAsFixed(1)}%',
-            ),
-            if (_busy) ...[
+            if (_backendStatus != null &&
+                _backendStatus!.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Backend status: $_backendStatus'),
+            ],
+            if (_statusError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Job status unavailable: $_statusError',
+                style: const TextStyle(color: Colors.red),
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: const TextStyle(color: Colors.red),
+              ),
+            ],
+            if (_startedAt != null) ...[
               const SizedBox(height: 8),
               Text(
                 'Processing time: ${_formatDuration(_elapsed)}',
@@ -516,27 +669,58 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Write your prompt. Audio is optional.',
+            'Choose one mode: generate from a prompt or use your original audio.',
           ),
           const SizedBox(height: 14),
           _backendCard(),
           const SizedBox(height: 16),
-          TextField(
-            controller: _promptController,
-            minLines: 4,
-            maxLines: 7,
-            maxLength: 4000,
-            enabled: !_busy,
-            decoration: const InputDecoration(
-              labelText: 'Cartoon prompt',
-              hintText:
-                  'Describe the characters, dialogue, actions and setting...',
-              border: OutlineInputBorder(),
-              alignLabelWithHint: true,
+          if (!_audioEnabled) ...[
+            TextField(
+              controller: _promptController,
+              minLines: 4,
+              maxLines: 7,
+              maxLength: 4000,
+              enabled: !_busy,
+              onChanged: (_) {
+                setState(() => _error = null);
+              },
+              decoration: const InputDecoration(
+                labelText: 'Cartoon prompt',
+                hintText:
+                    'Describe the characters, dialogue, actions and setting...',
+                border: OutlineInputBorder(),
+                alignLabelWithHint: true,
+              ),
             ),
-          ),
+            if (_inputError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6, left: 12),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _inputError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ),
+          ],
           const SizedBox(height: 10),
           _audioCard(),
+          if (_audioEnabled && _inputError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _inputError!,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ),
+            ),
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
             value: _seconds,
@@ -562,7 +746,7 @@ class _HomeScreenState extends State<HomeScreen> {
           SizedBox(
             height: 54,
             child: FilledButton.icon(
-              onPressed: _busy ? null : _generate,
+              onPressed: _canGenerate ? _generate : null,
               icon: _busy
                   ? const SizedBox(
                       width: 20,
@@ -577,7 +761,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
-          if (_error != null) ...[
+          if (_error != null && _jobId == null) ...[
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(12),
