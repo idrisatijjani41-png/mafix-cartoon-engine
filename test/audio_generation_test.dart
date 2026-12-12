@@ -126,7 +126,7 @@ void main() {
       expect(body, contains('"prompt":""'));
       expect(body, contains('"target_seconds":60'));
       expect(body, contains('filename="original-voice.mp3"'));
-      expect(body, contains('Content-Type: audio/mpeg'));
+      expect(body.toLowerCase(), contains('content-type: audio/mpeg'));
       expect(_containsBytes(capturedBody!, audioBytes), isTrue);
     },
   );
