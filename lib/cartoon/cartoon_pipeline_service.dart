@@ -536,13 +536,17 @@ class CartoonPipelineService {
       }
 
       final duration = workingAudio == null
-          ? (animation.durationSeconds > 0
-                ? animation.durationSeconds
-                : targetSeconds.toDouble())
-          : (originalAudioDuration ??
-                await CartoonRenderer.getAudioDuration(
-                  audioPath: workingAudio.path,
-                ));
+    ? await CartoonRenderer.getAudioDuration(
+        audioPath: generatedAudio!.path,
+      )
+    : (originalAudioDuration ??
+        await CartoonRenderer.getAudioDuration(
+          audioPath: workingAudio.path,
+        ));
+
+if (duration <= 0) {
+  throw Exception('Ba a iya tantance tsawon audio da za a yi rendering ba.');
+}
 
       _progress(onProgress, 'Android yana ƙirƙirar MP4...', 0.82);
 
