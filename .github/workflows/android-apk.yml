@@ -179,18 +179,22 @@ jobs:
           dependency = '    testImplementation("junit:junit:4.13.2")'
 
           if dependency not in content:
-              if "dependencies {" not in content:
-                  raise SystemExit(
-                      "Could not find app dependencies block."
+              if "dependencies {" in content:
+                  content = content.replace(
+                      "dependencies {",
+                      "dependencies {\n" + dependency,
+                      1
+                  )
+              else:
+                  content = content.rstrip() + (
+                      '\n\ndependencies {\n'
+                      '    testImplementation("junit:junit:4.13.2")\n'
+                      '}\n'
                   )
 
-              content = content.replace(
-                  "dependencies {",
-                  "dependencies {\n" + dependency,
-                  1
-              )
-
               path.write_text(content)
+
+          print("JUnit dependency configured.")
           PY
           fi
 
