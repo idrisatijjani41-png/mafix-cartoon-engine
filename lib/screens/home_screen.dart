@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -22,11 +21,9 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const FlutterSecureStorage _storage =
-      FlutterSecureStorage();
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
-  final TextEditingController _promptController =
-      TextEditingController();
+  final TextEditingController _promptController = TextEditingController();
 
   PlatformFile? _audioFile;
   Uint8List? _audioBytes;
@@ -95,9 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
     CartoonApi? api;
 
     try {
-      final key = await _storage.read(
-        key: 'mafix_owner_key',
-      );
+      final key = await _storage.read(key: 'mafix_owner_key');
 
       if (key == null || key.trim().isEmpty) {
         throw Exception('Owner Key bai nan a Settings.');
@@ -140,11 +135,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final selected = result.files.single;
 
-      // Reject unsupported file extensions after selection.
       if (!AudioFormatPolicy.isSupported(selected.name)) {
-        _showMessage(
-          'A saka MP3, M4A ko AAC audio kawai.',
-        );
+        _showMessage('A saka MP3, M4A ko AAC audio kawai.');
         return;
       }
 
@@ -157,7 +149,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final validationError = AudioFormatPolicy.validateRequest(
         audioEnabled: true,
-        prompt: '',
+        prompt: _promptController.text,
         audioFileName: selected.name,
         audioBytes: bytes.length,
       );
@@ -199,8 +191,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final localPath =
-        uri?.scheme == 'file' ? uri!.toFilePath() : path;
+    final localPath = uri?.scheme == 'file' ? uri!.toFilePath() : path;
 
     return File(localPath).readAsBytes();
   }
@@ -363,9 +354,7 @@ class _HomeScreenState extends State<HomeScreen> {
     File? stagedAudio;
 
     try {
-      final key = await _storage.read(
-        key: 'mafix_owner_key',
-      );
+      final key = await _storage.read(key: 'mafix_owner_key');
 
       if (key == null || key.trim().isEmpty) {
         throw Exception(
@@ -373,9 +362,7 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      final service = CartoonPipelineService(
-        ownerKey: key.trim(),
-      );
+      final service = CartoonPipelineService(ownerKey: key.trim());
 
       if (_audioEnabled) {
         stagedAudio = await _stageAudioForGeneration();
@@ -393,8 +380,7 @@ class _HomeScreenState extends State<HomeScreen> {
             : prompt,
         targetSeconds: _seconds,
         originalAudio: stagedAudio,
-        originalAudioFileName:
-            _audioEnabled ? _audioFile!.name : null,
+        originalAudioFileName: _audioEnabled ? _audioFile!.name : null,
         originalAudioMimeType: _audioEnabled
             ? AudioFormatPolicy.mimeTypeFor(_audioFile!.name)
             : null,
@@ -459,9 +445,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       });
 
-      if (!_audioEnabled) {
-        _promptController.clear();
-      }
+      _promptController.clear();
 
       _showMessage('An ƙirƙiri MP4 cikin wayarka.');
     } catch (e) {
@@ -504,9 +488,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (path == null) return;
 
     try {
-      await CartoonRenderer.openInPlayer(
-        videoPath: path,
-      );
+      await CartoonRenderer.openInPlayer(videoPath: path);
     } catch (e) {
       _showMessage('An kasa buɗe MP4: $e');
     }
@@ -533,11 +515,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _formatDuration(Duration duration) {
-    final minutes =
-        duration.inMinutes.toString().padLeft(2, '0');
-
-    final seconds =
-        (duration.inSeconds % 60).toString().padLeft(2, '0');
+    final minutes = duration.inMinutes.toString().padLeft(2, '0');
+    final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
 
     return '$minutes:$seconds';
   }
@@ -596,9 +575,7 @@ class _HomeScreenState extends State<HomeScreen> {
               secondary: const Icon(Icons.audiotrack),
               title: const Text(
                 'Audio',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                ),
+                style: TextStyle(fontWeight: FontWeight.bold),
               ),
               subtitle: Text(
                 _audioEnabled
@@ -628,8 +605,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Column(
-                            crossAxisAlignment:
-                                CrossAxisAlignment.start,
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
                                 selected.name,
@@ -707,9 +683,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             Text(
               _stage,
-              style: const TextStyle(
-                fontWeight: FontWeight.w600,
-              ),
+              style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             if (_backendStatus != null &&
                 _backendStatus!.trim().isNotEmpty) ...[
@@ -732,9 +706,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
             if (_startedAt != null) ...[
               const SizedBox(height: 8),
-              Text(
-                'Processing time: ${_formatDuration(_elapsed)}',
-              ),
+              Text('Processing time: ${_formatDuration(_elapsed)}'),
             ],
             if (_jobId != null) ...[
               const SizedBox(height: 8),
@@ -804,54 +776,34 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Choose one mode: generate from a prompt or use your original audio.',
+            'Audio OFF: create from a prompt. Audio ON: combine your audio '
+            'with an optional prompt, or use the audio alone.',
           ),
           const SizedBox(height: 14),
           _backendCard(),
           const SizedBox(height: 16),
-          if (!_audioEnabled) ...[
-            TextField(
-              controller: _promptController,
-              minLines: 4,
-              maxLines: 7,
-              maxLength: 4000,
-              enabled: !_busy,
-              onChanged: (_) {
-                setState(() => _error = null);
-              },
-              decoration: const InputDecoration(
-                labelText: 'Cartoon prompt',
-                hintText:
-                    'Describe the characters, dialogue, actions and setting...',
-                border: OutlineInputBorder(),
-                alignLabelWithHint: true,
-              ),
+          TextField(
+            controller: _promptController,
+            minLines: 4,
+            maxLines: 7,
+            maxLength: 4000,
+            enabled: !_busy,
+            onChanged: (_) {
+              setState(() => _error = null);
+            },
+            decoration: InputDecoration(
+              labelText: 'Cartoon prompt (optional when Audio is ON)',
+              hintText: _audioEnabled
+                  ? 'Add instructions for the cartoon, characters, scenes '
+                      'or actions. Leave empty to follow the audio alone...'
+                  : 'Describe the characters, dialogue, actions and setting...',
+              border: const OutlineInputBorder(),
+              alignLabelWithHint: true,
             ),
-            if (_inputError != null)
-              Padding(
-                padding: const EdgeInsets.only(
-                  top: 6,
-                  left: 12,
-                ),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    _inputError!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-          const SizedBox(height: 10),
-          _audioCard(),
-          if (_audioEnabled && _inputError != null)
+          ),
+          if (_inputError != null)
             Padding(
-              padding: const EdgeInsets.only(
-                top: 4,
-                left: 12,
-              ),
+              padding: const EdgeInsets.only(top: 6, left: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
@@ -862,6 +814,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
+          const SizedBox(height: 10),
+          _audioCard(),
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
             value: _seconds,
@@ -892,9 +846,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                      ),
+                      child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.movie_creation),
               label: Text(
