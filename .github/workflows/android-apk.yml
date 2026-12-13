@@ -52,7 +52,7 @@ jobs:
 
           content, minimum = re.subn(
               r'(?m)^(\s*)minSdk\s*=.*$',
-              r'\1minSdk = 23',
+              r'\1minSdk = 24',
               content,
               count=1
           )
@@ -76,7 +76,7 @@ jobs:
           path.write_text(content)
 
           print("Android SDK: 36")
-          print("Minimum SDK: 23")
+          print("Minimum SDK: 24")
           print("ABI selection: Flutter build command")
           PY
 
