@@ -493,6 +493,240 @@ class CartoonRenderer(private val context: Context) {
         }
     }
 
+    private fun encodeVideo(
+        output: File,
+        audioPath: String,
+        duration: Double,
+        characters: List<*>,
+        bitmaps: Map<String, Bitmap>,
+        arguments: Map<String, Any?>,
+        onProgress: (Double) -> Unit
+    ) {
+        val extractor = MediaExtractor()
+        var encoder: MediaCodec? = null
+        var inputSurface: Surface? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+
+        try {
+            extractor.setDataSource(audioPath)
+
+            var audioFormat: MediaFormat? = null
+            var sourceAudioTrack = -1
+
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+                if (mime.startsWith("audio/")) {
+                    sourceAudioTrack = i
+                    audioFormat = format
+                    break
+                }
+            }
+
+            require(sourceAudioTrack >= 0 && audioFormat != null) {
+                "No audio track was found for final video."
+            }
+
+            extractor.selectTrack(sourceAudioTrack)
+
+            val videoFormat = MediaFormat.createVideoFormat(MIME, WIDTH, HEIGHT).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            }
+
+            encoder = MediaCodec.createEncoderByType(MIME)
+            encoder.configure(
+                videoFormat,
+                null,
+                null,
+                MediaCodec.CONFIGURE_FLAG_ENCODE
+            )
+            inputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            muxer = MediaMuxer(
+                output.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+
+            val audioTrack = muxer.addTrack(audioFormat)
+            val bufferInfo = MediaCodec.BufferInfo()
+            val frameCount = RenderDurationPolicy.frameCount(duration, FPS)
+            val startNs = SystemClock.elapsedRealtimeNanos()
+
+            var videoTrack = -1
+            var frameIndex = 0
+            var inputEnded = false
+            var encoderEnded = false
+
+            while (!encoderEnded) {
+                if (cancelled.get()) {
+                    throw InterruptedException("Video rendering cancelled")
+                }
+
+                if (frameIndex < frameCount) {
+                    awaitFrameTime(
+                        startNs + frameIndex * 1_000_000_000L / FPS
+                    )
+
+                    val canvas = inputSurface.lockCanvas(null)
+                    try {
+                        drawFrame(
+                            canvas = canvas,
+                            seconds = frameIndex.toDouble() / FPS,
+                            characters = characters,
+                            bitmaps = bitmaps,
+                            arguments = arguments
+                        )
+                    } finally {
+                        inputSurface.unlockCanvasAndPost(canvas)
+                    }
+
+                    frameIndex++
+                    onProgress(
+                        0.02 + 0.78 * frameIndex.toDouble() / frameCount
+                    )
+                } else if (!inputEnded) {
+                    encoder.signalEndOfInputStream()
+                    inputEnded = true
+                }
+
+                var draining = true
+
+                while (draining) {
+                    val outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
+
+                    when {
+                        outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            draining = false
+                        }
+
+                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            check(videoTrack == -1) {
+                                "Video output format changed more than once."
+                            }
+
+                            videoTrack = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+
+                        outputIndex >= 0 -> {
+                            val encodedBuffer = encoder.getOutputBuffer(outputIndex)
+
+                            if (
+                                encodedBuffer != null &&
+                                bufferInfo.size > 0 &&
+                                muxerStarted &&
+                                bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                            ) {
+                                encodedBuffer.position(bufferInfo.offset)
+                                encodedBuffer.limit(bufferInfo.offset + bufferInfo.size)
+
+                                muxer.writeSampleData(
+                                    videoTrack,
+                                    encodedBuffer,
+                                    bufferInfo
+                                )
+                            }
+
+                            val eos = bufferInfo.flags and
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+
+                            encoder.releaseOutputBuffer(outputIndex, false)
+
+                            if (eos) {
+                                encoderEnded = true
+                                draining = false
+                            }
+                        }
+                    }
+                }
+            }
+
+            check(muxerStarted) {
+                "Video encoder did not produce an output format."
+            }
+
+            copyAudio(
+                extractor = extractor,
+                muxer = muxer,
+                audioTrack = audioTrack,
+                onProgress = onProgress
+            )
+
+            muxer.stop()
+            muxerStarted = false
+            onProgress(0.98)
+        } finally {
+            try { encoder?.stop() } catch (_: Exception) {}
+            try { encoder?.release() } catch (_: Exception) {}
+            try { inputSurface?.release() } catch (_: Exception) {}
+            try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun copyAudio(
+        extractor: MediaExtractor,
+        muxer: MediaMuxer,
+        audioTrack: Int,
+        onProgress: (Double) -> Unit
+    ) {
+        val buffer = ByteBuffer.allocate(1024 * 1024)
+        val info = MediaCodec.BufferInfo()
+        var samplesCopied = 0
+
+        while (true) {
+            if (cancelled.get()) {
+                throw InterruptedException("Audio muxing cancelled")
+            }
+
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+
+            info.set(
+                0,
+                size,
+                extractor.sampleTime,
+                extractor.sampleFlags
+            )
+
+            buffer.position(0)
+            buffer.limit(size)
+            muxer.writeSampleData(audioTrack, buffer, info)
+
+            samplesCopied++
+            if (!extractor.advance()) break
+
+            if (samplesCopied % 20 == 0) {
+                onProgress(0.90)
+            }
+        }
+    }
+
+    private fun awaitFrameTime(targetNanos: Long) {
+        while (!cancelled.get()) {
+            val remaining = targetNanos - SystemClock.elapsedRealtimeNanos()
+            if (remaining <= 0L) return
+
+            val millis = remaining / 1_000_000L
+            val nanos = (remaining % 1_000_000L).toInt()
+            Thread.sleep(millis, nanos)
+        }
+
+        throw InterruptedException("Rendering cancelled")
+    }
+
     private fun validateFinalMp4(file: File, sourceDurationSeconds: Double) {
         require(file.exists() && file.length() > 0) {
             "Final MP4 was not created"
@@ -602,7 +836,61 @@ class CartoonRenderer(private val context: Context) {
             data["characterId"] ?: data["character_id"] ?: data["id"]
         )?.toString() ?: throw IllegalArgumentException("Render character ID is missing.")
 
+        require(bitmaps.containsKey(id)) {
+            "Character bitmap is missing for $id."
+        }
+
         data.entries.associate { entry -> entry.key.toString() to entry.value }
+    }
+
+    private fun drawSceneBackground(
+        canvas: Canvas,
+        seconds: Double,
+        arguments: Map<String, Any?>
+    ) {
+        val sceneItems = arguments["scenes"] as? List<*> ?: emptyList<Any>()
+
+        for (item in sceneItems) {
+            val scene = item as? Map<*, *> ?: continue
+            val start = number(scene["start"] ?: scene["start_seconds"]) ?: 0.0
+            val end = number(scene["end"] ?: scene["end_seconds"]) ?: Double.MAX_VALUE
+
+            if (seconds < start || seconds >= end) continue
+
+            val path = (
+                scene["imagePath"] ?: scene["image_path"] ?: scene["path"]
+            )?.toString()
+
+            if (!path.isNullOrBlank()) {
+                val bitmap = backgroundCache[path] ?: BitmapFactory.decodeFile(path)?.also {
+                    backgroundCache[path] = it
+                }
+
+                if (bitmap != null && !bitmap.isRecycled) {
+                    val scale = max(
+                        WIDTH.toFloat() / bitmap.width,
+                        HEIGHT.toFloat() / bitmap.height
+                    )
+                    val drawWidth = bitmap.width * scale
+                    val drawHeight = bitmap.height * scale
+
+                    canvas.drawBitmap(
+                        bitmap,
+                        null,
+                        RectF(
+                            (WIDTH - drawWidth) / 2f,
+                            (HEIGHT - drawHeight) / 2f,
+                            (WIDTH + drawWidth) / 2f,
+                            (HEIGHT + drawHeight) / 2f
+                        ),
+                        Paint(Paint.ANTI_ALIAS_FLAG)
+                    )
+                    return
+                }
+            }
+        }
+
+        canvas.drawColor(Color.rgb(190, 225, 250))
     }
 
     private fun drawFrame(
@@ -973,7 +1261,7 @@ internal object MouthPositionResolver {
                 null
             } else {
                 val midpoint = PointF()
-                face.midPoint(midpoint)
+                face.getMidPoint(midpoint)
 
                 fromEyeLandmarks(
                     eyeCenterX = midpoint.x.toDouble(),
