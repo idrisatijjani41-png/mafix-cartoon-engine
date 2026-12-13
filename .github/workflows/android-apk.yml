@@ -60,7 +60,6 @@ jobs:
           if sdk != 1 or minimum != 1:
               raise SystemExit("Could not configure Android SDK.")
 
-          # Remove the conflicting ABI filter.
           content = re.sub(
               r'(?ms)^[ \t]*ndk\s*\{\s*'
               r'abiFilters\s*\+=\s*setOf\("arm64-v8a"\)'
@@ -95,6 +94,7 @@ jobs:
             lib/screens/home_screen.dart \
             test/audio_generation_test.dart \
             test/cartoon_models_test.dart
+
           git diff --binary -- \
             lib/cartoon/audio_format_policy.dart \
             lib/cartoon/cartoon_api.dart \
@@ -118,11 +118,25 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import re
+          import os
 
-          cache = Path.home() / ".pub-cache/hosted/pub.dev"
+          pub_cache = Path(
+              os.environ.get(
+                  "PUB_CACHE",
+                  str(Path.home() / ".pub-cache")
+              )
+          )
 
-          if not cache.exists():
-              raise SystemExit("Pub cache not found.")
+          cache = pub_cache / "hosted" / "pub.dev"
+
+          if not cache.is_dir():
+              print(
+                  f"Pub plugin cache not found at {cache}; "
+                  "skipping plugin SDK rewrite."
+              )
+              raise SystemExit(0)
+
+          updated_files = 0
 
           for file in cache.glob("*/android/build.gradle*"):
               original = file.read_text()
@@ -136,8 +150,12 @@ jobs:
 
               if count:
                   file.write_text(updated)
+                  updated_files += 1
 
-          print("Plugin compile SDK configuration checked.")
+          print(
+              "Plugin compile SDK configuration checked. "
+              f"Updated files: {updated_files}"
+          )
           PY
 
       - name: Install native renderer files
@@ -147,24 +165,31 @@ jobs:
             cp native/android/com/mafix/mafix_ai/*.kt \
               android/app/src/main/kotlin/com/mafix/mafix_ai/
           fi
+
           if [ -d native/android/test/com/mafix/mafix_ai ]; then
             mkdir -p android/app/src/test/kotlin/com/mafix/mafix_ai
             cp native/android/test/com/mafix/mafix_ai/*.kt \
               android/app/src/test/kotlin/com/mafix/mafix_ai/
+
             python3 - <<'PY'
           from pathlib import Path
 
           path = Path("android/app/build.gradle.kts")
           content = path.read_text()
           dependency = '    testImplementation("junit:junit:4.13.2")'
+
           if dependency not in content:
               if "dependencies {" not in content:
-                  raise SystemExit("Could not find app dependencies block.")
+                  raise SystemExit(
+                      "Could not find app dependencies block."
+                  )
+
               content = content.replace(
                   "dependencies {",
                   "dependencies {\n" + dependency,
                   1
               )
+
               path.write_text(content)
           PY
           fi
