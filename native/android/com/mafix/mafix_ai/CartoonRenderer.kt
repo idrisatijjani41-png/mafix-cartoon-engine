@@ -1167,7 +1167,7 @@ internal object RenderDurationPolicy {
         }
         require(fps > 0) { "Frame rate must be positive." }
 
-        return max(1, (durationSeconds * fps).toInt())
+        return max(1, ceil(durationSeconds * fps).toInt())
     }
 
     fun validate(
