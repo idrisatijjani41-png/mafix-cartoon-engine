@@ -8,10 +8,10 @@ import org.junit.Test
 
 class CartoonRendererTest {
     @Test
-    fun frameCountRoundsUpToCoverPartialFinalFrame() {
-        assertEquals(25, RenderDurationPolicy.frameCount(1.001))
-        assertEquals(24, RenderDurationPolicy.frameCount(1.0))
-    }
+fun frameCountDoesNotAddPartialFrameBeyondAudioDuration() {
+    assertEquals(24, RenderDurationPolicy.frameCount(1.001))
+    assertEquals(24, RenderDurationPolicy.frameCount(1.0))
+}
 
     @Test
     fun durationValidationAllowsOneFrameAndRejectsTruncation() {
