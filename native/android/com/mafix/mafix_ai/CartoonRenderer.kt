@@ -56,9 +56,8 @@ class CartoonRenderer(private val context: Context) {
 
         val originalAudioPath = arguments["audioPath"]?.toString()
             ?.takeIf { it.isNotBlank() }
-            ?: throw IllegalArgumentException("An MP3 or AAC audio file is required.")
 
-        require(File(originalAudioPath).exists()) {
+        require(originalAudioPath == null || File(originalAudioPath).exists()) {
             "Audio file does not exist"
         }
 
@@ -66,36 +65,48 @@ class CartoonRenderer(private val context: Context) {
         var renderedOutput: File? = null
         var renderComplete = false
 
-        val originalMime = getAudioMime(originalAudioPath)
-        val audioPath = when (originalMime) {
-            AAC_MIME -> originalAudioPath
+        val audioPath: String? = if (originalAudioPath == null) {
+            null
+        } else {
+            val originalMime = getAudioMime(originalAudioPath)
+            when (originalMime) {
+                AAC_MIME -> originalAudioPath
 
-            MP3_MIME,
-            "audio/aac",
-            "audio/aac-adts",
-            "audio/mp4",
-            "audio/opus",
-            "audio/amr-wb",
-            "audio/amr_nb",
-            "audio/3gpp" -> {
-                val converted = File(
-                    context.cacheDir,
-                    "mafix_audio_${System.currentTimeMillis()}.m4a"
+                MP3_MIME,
+                "audio/aac",
+                "audio/aac-adts",
+                "audio/mp4",
+                "audio/opus",
+                "audio/amr-wb",
+                "audio/amr_nb",
+                "audio/3gpp" -> {
+                    val converted = File(
+                        context.cacheDir,
+                        "mafix_audio_${System.currentTimeMillis()}.m4a"
+                    )
+                    onProgress(0.02)
+                    transcodeMp3ToAac(originalAudioPath, converted)
+                    convertedAudio = converted
+                    converted.absolutePath
+                }
+
+                else -> throw IllegalArgumentException(
+                    "Unsupported or incompatible audio codec. Detected: $originalMime"
                 )
-                onProgress(0.02)
-                transcodeMp3ToAac(originalAudioPath, converted)
-                convertedAudio = converted
-                converted.absolutePath
             }
-
-            else -> throw IllegalArgumentException(
-                "Unsupported or incompatible audio codec. Detected: $originalMime"
-            )
         }
 
-        val sourceDuration = getAudioDuration(audioPath)
+        val sourceDuration = if (audioPath != null) {
+            getAudioDuration(audioPath)
+        } else {
+            number(arguments["durationSeconds"])
+                ?: throw IllegalArgumentException(
+                    "A positive durationSeconds value is required when no audio is supplied."
+                )
+        }
+
         require(sourceDuration.isFinite() && sourceDuration > 0) {
-            "Prepared audio duration could not be determined"
+            "Render duration must be finite and positive"
         }
 
         try {
@@ -140,7 +151,7 @@ class CartoonRenderer(private val context: Context) {
                 "MP4 file was not created"
             }
 
-            validateFinalMp4(output, sourceDuration)
+            validateFinalMp4(output, sourceDuration, expectAudio = audioPath != null)
 
             renderComplete = true
             return output.absolutePath
@@ -495,41 +506,43 @@ class CartoonRenderer(private val context: Context) {
 
     private fun encodeVideo(
         output: File,
-        audioPath: String,
+        audioPath: String?,
         duration: Double,
         characters: List<*>,
         bitmaps: Map<String, Bitmap>,
         arguments: Map<String, Any?>,
         onProgress: (Double) -> Unit
     ) {
-        val extractor = MediaExtractor()
+        val extractor = if (audioPath != null) MediaExtractor() else null
         var encoder: MediaCodec? = null
         var inputSurface: Surface? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
 
         try {
-            extractor.setDataSource(audioPath)
-
             var audioFormat: MediaFormat? = null
             var sourceAudioTrack = -1
 
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (audioPath != null) {
+                extractor!!.setDataSource(audioPath)
 
-                if (mime.startsWith("audio/")) {
-                    sourceAudioTrack = i
-                    audioFormat = format
-                    break
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+                    if (mime.startsWith("audio/")) {
+                        sourceAudioTrack = i
+                        audioFormat = format
+                        break
+                    }
                 }
-            }
 
-            require(sourceAudioTrack >= 0 && audioFormat != null) {
-                "No audio track was found for final video."
-            }
+                require(sourceAudioTrack >= 0 && audioFormat != null) {
+                    "No audio track was found for final video."
+                }
 
-            extractor.selectTrack(sourceAudioTrack)
+                extractor.selectTrack(sourceAudioTrack)
+            }
 
             val videoFormat = MediaFormat.createVideoFormat(MIME, WIDTH, HEIGHT).apply {
                 setInteger(
@@ -556,7 +569,7 @@ class CartoonRenderer(private val context: Context) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
 
-            val audioTrack = muxer.addTrack(audioFormat)
+            val audioTrack = audioFormat?.let { muxer.addTrack(it) } ?: -1
             val bufferInfo = MediaCodec.BufferInfo()
             val frameCount = RenderDurationPolicy.frameCount(duration, FPS)
             val startNs = SystemClock.elapsedRealtimeNanos()
@@ -655,12 +668,14 @@ class CartoonRenderer(private val context: Context) {
                 "Video encoder did not produce an output format."
             }
 
-            copyAudio(
-                extractor = extractor,
-                muxer = muxer,
-                audioTrack = audioTrack,
-                onProgress = onProgress
-            )
+            if (audioPath != null) {
+                copyAudio(
+                    extractor = extractor!!,
+                    muxer = muxer,
+                    audioTrack = audioTrack,
+                    onProgress = onProgress
+                )
+            }
 
             muxer.stop()
             muxerStarted = false
@@ -671,7 +686,7 @@ class CartoonRenderer(private val context: Context) {
             try { inputSurface?.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
-            try { extractor.release() } catch (_: Exception) {}
+            try { extractor?.release() } catch (_: Exception) {}
         }
     }
 
@@ -727,7 +742,11 @@ class CartoonRenderer(private val context: Context) {
         throw InterruptedException("Rendering cancelled")
     }
 
-    private fun validateFinalMp4(file: File, sourceDurationSeconds: Double) {
+    private fun validateFinalMp4(
+        file: File,
+        sourceDurationSeconds: Double,
+        expectAudio: Boolean
+    ) {
         require(file.exists() && file.length() > 0) {
             "Final MP4 was not created"
         }
@@ -784,7 +803,8 @@ class CartoonRenderer(private val context: Context) {
             audioUs = finalAudioDurationUs.toDouble(),
             videoUs = finalVideoDurationUs.toDouble(),
             containerUs = containerDurationUs.toDouble(),
-            fps = FPS
+            fps = FPS,
+            expectAudio = expectAudio
         )
 
         require(durationError == null) {
@@ -1158,34 +1178,39 @@ internal object RenderDurationPolicy {
         videoUs: Double,
         containerUs: Double,
         fps: Int = 24,
-        audioToleranceUs: Double = 100_000.0
+        audioToleranceUs: Double = 100_000.0,
+        expectAudio: Boolean = true
     ): String? {
         if (!hasVideo) return "Final MP4 is missing a video track."
-        if (!hasAudio) return "Final MP4 is missing an audio track."
+        if (expectAudio && !hasAudio) return "Final MP4 is missing an audio track."
 
         if (
-            listOf(sourceUs, audioUs, videoUs, containerUs)
+            listOf(sourceUs, videoUs, containerUs)
                 .any { !it.isFinite() || it <= 0 }
         ) {
-            return "Final MP4 audio/video/container duration is invalid."
+            return "Final MP4 video/container duration is invalid."
+        }
+
+        if (expectAudio && (!audioUs.isFinite() || audioUs <= 0)) {
+            return "Final MP4 audio duration is invalid."
         }
 
         if (fps <= 0 || !audioToleranceUs.isFinite() || audioToleranceUs < 0) {
             return "Final MP4 duration tolerance is invalid."
         }
 
-        if (kotlin.math.abs(audioUs - sourceUs) > audioToleranceUs) {
+        if (expectAudio && kotlin.math.abs(audioUs - sourceUs) > audioToleranceUs) {
             return "Final MP4 audio differs from the original duration by more than 100 ms."
         }
 
         val oneFrameUs = 1_000_000.0 / fps
 
         if (kotlin.math.abs(videoUs - sourceUs) > oneFrameUs) {
-            return "Final MP4 video ends more than one 24 FPS frame away from the original audio duration."
+            return "Final MP4 video ends more than one 24 FPS frame away from the target duration."
         }
 
         if (kotlin.math.abs(containerUs - sourceUs) > oneFrameUs) {
-            return "Final MP4 container duration differs from the original audio by more than one 24 FPS frame."
+            return "Final MP4 container duration differs from the target duration by more than one 24 FPS frame."
         }
 
         return null
