@@ -62,12 +62,6 @@ class CartoonRenderer(private val context: Context) {
             "Audio file does not exist"
         }
 
-        val sourceDuration = getAudioDuration(audioPath)
-
-require(sourceDuration.isFinite() && sourceDuration > 0) {
-    "Prepared audio duration could not be determined"
-}
-
         var convertedAudio: File? = null
         var renderedOutput: File? = null
         var renderComplete = false
@@ -97,6 +91,11 @@ require(sourceDuration.isFinite() && sourceDuration > 0) {
             else -> throw IllegalArgumentException(
                 "Unsupported or incompatible audio codec. Detected: $originalMime"
             )
+        }
+
+        val sourceDuration = getAudioDuration(audioPath)
+        require(sourceDuration.isFinite() && sourceDuration > 0) {
+            "Prepared audio duration could not be determined"
         }
 
         try {
