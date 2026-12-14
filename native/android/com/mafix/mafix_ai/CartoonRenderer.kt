@@ -62,10 +62,11 @@ class CartoonRenderer(private val context: Context) {
             "Audio file does not exist"
         }
 
-        val sourceDuration = getAudioDuration(originalAudioPath)
-        require(sourceDuration > 0) {
-            "Audio duration could not be determined"
-        }
+        val sourceDuration = getAudioDuration(audioPath)
+
+require(sourceDuration.isFinite() && sourceDuration > 0) {
+    "Prepared audio duration could not be determined"
+}
 
         var convertedAudio: File? = null
         var renderedOutput: File? = null
