@@ -123,11 +123,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_busy || !_audioEnabled) return;
 
     try {
-      final result = await FilePicker.platform.pickFiles(
+            final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: const ['mp3', 'm4a', 'aac'],
         allowMultiple: false,
         withData: true,
+        withReadStream: true,
       );
 
       if (!mounted || result == null || result.files.isEmpty) {
@@ -221,7 +222,48 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _characterImages.removeAt(index));
   }
 
-  Future<Uint8List> _readAudioBytes(PlatformFile selected) async {
+   Future<Uint8List> _readAudioBytes(PlatformFile selected) async {
+    final bytes = selected.bytes;
+    if (bytes != null && bytes.isNotEmpty) return bytes;
+
+    final stream = selected.readStream;
+
+    if (stream != null) {
+      final builder = BytesBuilder(copy: false);
+
+      await for (final chunk in stream) {
+        builder.add(chunk);
+      }
+
+      final streamedBytes = builder.takeBytes();
+
+      if (streamedBytes.isNotEmpty) {
+        return streamedBytes;
+      }
+    }
+
+    final path = selected.path;
+
+    if (path == null || path.trim().isEmpty) {
+      throw const FormatException(
+        'Android bai bayar da bytes ko hanyar file ba.',
+      );
+    }
+
+    final uri = Uri.tryParse(path);
+
+    if (uri?.scheme == 'content') {
+      throw const FormatException(
+        'Ba a iya karanta audio daga Android content URI.',
+      );
+    }
+
+    final localPath = uri?.scheme == 'file'
+        ? uri!.toFilePath()
+        : path;
+
+    return File(localPath).readAsBytes();
+   }
     final bytes = selected.bytes;
     if (bytes != null) return bytes;
 
