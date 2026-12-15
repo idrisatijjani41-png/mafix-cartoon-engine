@@ -287,6 +287,67 @@ class _HomeScreenState extends State<HomeScreen> {
     return stagedFile;
   }
 
+  Future<List<File>> _stageCharacterImagesForGeneration() async {
+    if (_characterImages.isEmpty) return <File>[];
+
+    final directory = await getTemporaryDirectory();
+    final staged = <File>[];
+
+    try {
+      for (final selected in _characterImages) {
+        Uint8List? bytes = selected.bytes;
+
+        if (bytes == null || bytes.isEmpty) {
+          final path = selected.path;
+          if (path == null || path.trim().isEmpty) {
+            throw FormatException(
+              'Ba a iya karanta hoton ${selected.name}.',
+            );
+          }
+
+          final uri = Uri.tryParse(path);
+          if (uri?.scheme == 'content') {
+            throw FormatException(
+              'Ba a iya karanta content URI na ${selected.name}. '
+              'Sake zaɓar hoton.',
+            );
+          }
+
+          final localPath =
+              uri?.scheme == 'file' ? uri!.toFilePath() : path;
+          bytes = await File(localPath).readAsBytes();
+        }
+
+        if (bytes.isEmpty || bytes.length > 8 * 1024 * 1024) {
+          throw FormatException(
+            'Hoton ${selected.name} ba shi da inganci ko ya wuce 8 MB.',
+          );
+        }
+
+        final safeName = selected.name.replaceAll(
+          RegExp(r'[^a-zA-Z0-9._-]'),
+          '_',
+        );
+        final stagedFile = File(
+          '${directory.path}/mafix_character_'
+          '${DateTime.now().microsecondsSinceEpoch}_${staged.length}_$safeName',
+        );
+
+        await stagedFile.writeAsBytes(bytes, flush: true);
+        staged.add(stagedFile);
+      }
+
+      return staged;
+    } catch (_) {
+      for (final file in staged) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
   Future<Map<String, String>?> _chooseSpeakerRoles(
     Map<String, String> suggestions,
   ) async {
@@ -400,6 +461,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     File? stagedAudio;
+    final stagedCharacterImages = <File>[];
 
     try {
       final key = await _storage.read(key: 'mafix_owner_key');
@@ -415,6 +477,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (_audioEnabled) {
         stagedAudio = await _stageAudioForGeneration();
       }
+      stagedCharacterImages.addAll(
+        await _stageCharacterImagesForGeneration(),
+      );
 
       final output = await service.generate(
         prompt: _audioEnabled
@@ -432,6 +497,7 @@ class _HomeScreenState extends State<HomeScreen> {
         originalAudioMimeType: _audioEnabled
             ? AudioFormatPolicy.mimeTypeFor(_audioFile!.name)
             : null,
+        characterImages: stagedCharacterImages,
         onSpeakerAssignments: _audioEnabled ? _chooseSpeakerRoles : null,
         onJobCreated: (id) {
           if (!mounted) return;
@@ -515,6 +581,16 @@ class _HomeScreenState extends State<HomeScreen> {
               'Could not remove temporary audio file: $cleanupError',
             );
           }
+        }
+      }
+
+      for (final image in stagedCharacterImages) {
+        try {
+          if (await image.exists()) {
+            await image.delete();
+          }
+        } catch (_) {
+          // Temporary image cleanup is best effort.
         }
       }
 
@@ -631,9 +707,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Za ka iya saka hoto guda mai characters da yawa, ko hotuna '
-              'daban-daban na kowane character. Zaɓi hotuna har guda 8; '
-              'kowane hoto bai wuce 8 MB ba.',
+              'Zaɓi hotunan characters daban-daban a jere. Za a danganta '
+              'hoto na farko da character na farko da aka gano, na biyu da '
+              'na biyu, da sauransu. Hoton rukuni ba ya rabuwa zuwa mutane '
+              'daban-daban ta atomatik. Har hotuna 8, ƙasa da 8 MB kowanne.',
               style: TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 10),
