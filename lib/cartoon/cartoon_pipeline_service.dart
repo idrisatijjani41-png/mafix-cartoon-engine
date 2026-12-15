@@ -38,6 +38,7 @@ class CartoonPipelineService {
     File? originalAudio,
     String? originalAudioFileName,
     String? originalAudioMimeType,
+    List<File> characterImages = const [],
     CartoonProgressCallback? onProgress,
     CartoonJobCallback? onJobCreated,
     CartoonJobStatusCallback? onJobStatus,
@@ -58,6 +59,26 @@ class CartoonPipelineService {
     String? backendFailure;
 
     try {
+      if (characterImages.length > 8) {
+        throw Exception('Ba za a iya saka hotuna fiye da 8 ba.');
+      }
+
+      for (final image in characterImages) {
+        if (!await image.exists()) {
+          throw Exception('Daya daga cikin hotunan da aka zaɓa bai wanzu ba.');
+        }
+        final imageSize = await image.length();
+        if (imageSize <= 0 ||
+            imageSize > CartoonApi.maxCharacterImageBytes) {
+          throw Exception('Kowane hoton cartoon dole ya kasance ƙasa da 8 MB.');
+        }
+        final extension =
+            image.uri.pathSegments.last.split('.').last.toLowerCase();
+        if (!const ['jpg', 'jpeg', 'png', 'webp'].contains(extension)) {
+          throw Exception('A saka hotunan JPG, PNG ko WebP kawai.');
+        }
+      }
+
       final directory = await getTemporaryDirectory();
 
       if (originalAudio != null) {
@@ -303,6 +324,32 @@ class CartoonPipelineService {
         animation.characters.map((item) => item.characterId),
         'animation',
       );
+
+      if (characterImages.length > animation.characters.length) {
+        throw Exception(
+          'Hotunan da aka zaɓa sun fi adadin characters da aka gano. '
+          'A rage hotuna ko a tabbatar prompt ya ambaci duk characters.',
+        );
+      }
+
+      for (var imageIndex = 0;
+          imageIndex < characterImages.length;
+          imageIndex++) {
+        final animationCharacter = animation.characters[imageIndex];
+        _progress(
+          onProgress,
+          'Ana ɗora hoton character ${imageIndex + 1} cikin '
+              '${characterImages.length}...',
+          0.52 + ((imageIndex + 1) /
+                  (characterImages.length == 0 ? 1 : characterImages.length)) *
+              0.02,
+        );
+        await api.uploadCharacterImage(
+          jobId: jobId,
+          characterId: animationCharacter.characterId,
+          imageFile: characterImages[imageIndex],
+        );
+      }
 
       _progress(onProgress, 'Ana samar da character images...', 0.54);
 
