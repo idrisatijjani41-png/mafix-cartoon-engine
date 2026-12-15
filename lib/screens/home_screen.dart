@@ -27,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   PlatformFile? _audioFile;
   Uint8List? _audioBytes;
+  final List<PlatformFile> _characterImages = <PlatformFile>[];
 
   bool _audioEnabled = false;
   bool _busy = false;
@@ -171,6 +172,53 @@ class _HomeScreenState extends State<HomeScreen> {
         'An kasa karanta audio file ɗin. Sake zaɓar file: $e',
       );
     }
+  }
+
+  Future<void> _pickCharacterImages() async {
+    if (_busy) return;
+
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: true,
+        withData: true,
+      );
+
+      if (!mounted || result == null || result.files.isEmpty) return;
+
+      final existingNames = _characterImages.map((file) => file.name).toSet();
+      final incoming = result.files
+          .where((file) => !existingNames.contains(file.name))
+          .toList();
+
+      if (_characterImages.length + incoming.length > 8) {
+        _showMessage('Za ka iya zaɓar hotuna har guda 8 kawai.');
+        return;
+      }
+
+      for (final file in incoming) {
+        if (file.size > 8 * 1024 * 1024) {
+          _showMessage('Hoton ${file.name} ya wuce 8 MB.');
+          return;
+        }
+        if (file.bytes == null && (file.path == null || file.path!.isEmpty)) {
+          _showMessage('Ba a iya karanta ${file.name}. Sake zaɓarsa.');
+          return;
+        }
+      }
+
+      setState(() {
+        _characterImages.addAll(incoming);
+        _error = null;
+      });
+    } catch (e) {
+      _showMessage('An kasa zaɓar hotunan: $e');
+    }
+  }
+
+  void _removeCharacterImage(int index) {
+    if (_busy) return;
+    setState(() => _characterImages.removeAt(index));
   }
 
   Future<Uint8List> _readAudioBytes(PlatformFile selected) async {
@@ -562,6 +610,123 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _characterImagesCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.people_alt_outlined),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Cartoon character photos',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Za ka iya saka hoto guda mai characters da yawa, ko hotuna '
+              'daban-daban na kowane character. Zaɓi hotuna har guda 8; '
+              'kowane hoto bai wuce 8 MB ba.',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            if (_characterImages.isNotEmpty)
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (var i = 0; i < _characterImages.length; i++)
+                    SizedBox(
+                      width: 104,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          AspectRatio(
+                            aspectRatio: 1,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: _characterImages[i].bytes != null
+                                      ? Image.memory(
+                                          _characterImages[i].bytes!,
+                                          fit: BoxFit.cover,
+                                        )
+                                      : Container(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .surfaceContainerHighest,
+                                          child: const Icon(
+                                            Icons.image,
+                                            size: 36,
+                                          ),
+                                        ),
+                                ),
+                                Positioned(
+                                  top: 2,
+                                  right: 2,
+                                  child: IconButton.filledTonal(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Remove photo',
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _removeCharacterImage(i),
+                                    icon: const Icon(Icons.close, size: 16),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _characterImages[i].name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _pickCharacterImages,
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: Text(
+                  _characterImages.isEmpty
+                      ? 'UPLOAD CHARACTER PHOTO(S)'
+                      : 'ADD / REPLACE PHOTOS',
+                ),
+              ),
+            ),
+            if (_characterImages.isNotEmpty)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(_characterImages.clear),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Clear all'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _audioCard() {
     final selected = _audioFile;
 
@@ -815,6 +980,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           const SizedBox(height: 10),
+          _characterImagesCard(),
+          const SizedBox(height: 12),
           _audioCard(),
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
