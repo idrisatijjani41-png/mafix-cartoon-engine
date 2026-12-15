@@ -264,28 +264,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return File(localPath).readAsBytes();
    }
-    final bytes = selected.bytes;
-    if (bytes != null) return bytes;
-
-    final path = selected.path;
-    if (path == null || path.trim().isEmpty) {
-      throw const FormatException(
-        'Android bai bayar da bytes ko hanyar file ba.',
-      );
-    }
-
-    final uri = Uri.tryParse(path);
-    if (uri?.scheme == 'content') {
-      throw const FormatException(
-        'Ba a iya karanta content URI. Sake zaɓar file ɗin.',
-      );
-    }
-
-    final localPath = uri?.scheme == 'file' ? uri!.toFilePath() : path;
-
-    return File(localPath).readAsBytes();
-  }
-
+    
   void _setAudio(bool value) {
     if (_busy) return;
 
