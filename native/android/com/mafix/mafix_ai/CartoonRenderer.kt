@@ -18,7 +18,6 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
 import android.os.Environment
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.Surface
 import java.io.File
@@ -516,6 +515,8 @@ class CartoonRenderer(private val context: Context) {
         val extractor = if (audioPath != null) MediaExtractor() else null
         var encoder: MediaCodec? = null
         var inputSurface: Surface? = null
+        var frameBitmap: Bitmap? = null
+        var eglRenderer: EglFrameRenderer? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
 
@@ -564,6 +565,20 @@ class CartoonRenderer(private val context: Context) {
             inputSurface = encoder.createInputSurface()
             encoder.start()
 
+            // Draw frames into a reusable bitmap, then submit them through EGL
+            // with exact presentation timestamps. This avoids real-time waiting.
+            frameBitmap = Bitmap.createBitmap(
+                WIDTH,
+                HEIGHT,
+                Bitmap.Config.ARGB_8888
+            )
+            val frameCanvas = Canvas(frameBitmap!!)
+            eglRenderer = EglFrameRenderer(
+                surface = inputSurface!!,
+                width = WIDTH,
+                height = HEIGHT
+            )
+
             muxer = MediaMuxer(
                 output.absolutePath,
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
@@ -572,7 +587,6 @@ class CartoonRenderer(private val context: Context) {
             val audioTrack = audioFormat?.let { muxer.addTrack(it) } ?: -1
             val bufferInfo = MediaCodec.BufferInfo()
             val frameCount = RenderDurationPolicy.frameCount(duration, FPS)
-            val startNs = SystemClock.elapsedRealtimeNanos()
 
             var videoTrack = -1
             var frameIndex = 0
@@ -585,22 +599,18 @@ class CartoonRenderer(private val context: Context) {
                 }
 
                 if (frameIndex < frameCount) {
-                    awaitFrameTime(
-                        startNs + frameIndex * 1_000_000_000L / FPS
+                    drawFrame(
+                        canvas = frameCanvas,
+                        seconds = frameIndex.toDouble() / FPS,
+                        characters = characters,
+                        bitmaps = bitmaps,
+                        arguments = arguments
                     )
 
-                    val canvas = inputSurface.lockCanvas(null)
-                    try {
-                        drawFrame(
-                            canvas = canvas,
-                            seconds = frameIndex.toDouble() / FPS,
-                            characters = characters,
-                            bitmaps = bitmaps,
-                            arguments = arguments
-                        )
-                    } finally {
-                        inputSurface.unlockCanvasAndPost(canvas)
-                    }
+                    eglRenderer!!.submit(
+                        frameBitmap!!,
+                        frameIndex.toLong() * 1_000_000_000L / FPS
+                    )
 
                     frameIndex++
                     onProgress(
@@ -681,6 +691,8 @@ class CartoonRenderer(private val context: Context) {
             muxerStarted = false
             onProgress(0.98)
         } finally {
+            try { eglRenderer?.release() } catch (_: Exception) {}
+            try { if (frameBitmap != null && !frameBitmap!!.isRecycled) frameBitmap!!.recycle() } catch (_: Exception) {}
             try { encoder?.stop() } catch (_: Exception) {}
             try { encoder?.release() } catch (_: Exception) {}
             try { inputSurface?.release() } catch (_: Exception) {}
@@ -727,19 +739,6 @@ class CartoonRenderer(private val context: Context) {
                 onProgress(0.90)
             }
         }
-    }
-
-    private fun awaitFrameTime(targetNanos: Long) {
-        while (!cancelled.get()) {
-            val remaining = targetNanos - SystemClock.elapsedRealtimeNanos()
-            if (remaining <= 0L) return
-
-            val millis = remaining / 1_000_000L
-            val nanos = (remaining % 1_000_000L).toInt()
-            Thread.sleep(millis, nanos)
-        }
-
-        throw InterruptedException("Rendering cancelled")
     }
 
     private fun validateFinalMp4(
