@@ -312,6 +312,59 @@ class CartoonApi {
     return _checkResponse(response);
   }
 
+  static const int maxCharacterImageBytes = 8 * 1024 * 1024;
+
+  Future<Map<String, dynamic>> uploadCharacterImage({
+    required String jobId,
+    required String characterId,
+    required File imageFile,
+  }) async {
+    if (!await imageFile.exists()) {
+      throw Exception('Character image was not found.');
+    }
+
+    final size = await imageFile.length();
+    if (size <= 0 || size > maxCharacterImageBytes) {
+      throw Exception('Kowane hoton cartoon dole ya kasance ƙasa da 8 MB.');
+    }
+
+    final extension = imageFile.uri.pathSegments.last
+        .split('.')
+        .last
+        .toLowerCase();
+
+    final mimeType = switch (extension) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      _ => throw Exception('A saka hoton JPG, PNG ko WebP kawai.'),
+    };
+
+    final request = http.MultipartRequest(
+      'POST',
+      _uri('/v1/jobs/$jobId/images'),
+    );
+
+    request.headers.addAll(_headers);
+    request.fields['character_id'] = characterId;
+    request.files.add(
+      await http.MultipartFile.fromPath(
+        'image',
+        imageFile.path,
+        filename: imageFile.uri.pathSegments.last,
+        contentType: MediaType.parse(mimeType),
+      ),
+    );
+
+    final streamedResponse = await _client
+        .send(request)
+        .timeout(const Duration(minutes: 3));
+    final response = await http.Response.fromStream(streamedResponse)
+        .timeout(const Duration(minutes: 3));
+
+    return _checkResponse(response);
+  }
+
   Future<Map<String, dynamic>> getAnimation(
     String jobId,
   ) async {
