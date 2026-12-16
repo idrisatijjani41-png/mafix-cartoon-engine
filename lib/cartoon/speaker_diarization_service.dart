@@ -1,203 +1,141 @@
+import 'dart:io';
 import 'dart:isolate';
 
-import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
+import 'package:archive/archive.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 
-/// Offline speaker detection for MAFIX Cartoon Engine.
-///
-/// Input must be a mono 16 kHz PCM WAV file. The two ONNX model paths must
-/// already exist on the device.
-class SpeakerDiarizationService {
-  SpeakerDiarizationService({
-    required this.segmentationModelPath,
-    required this.embeddingModelPath,
-  });
+/// On-device Sherpa-ONNX speaker diarization model locations.
+class SpeakerModels {
+  const SpeakerModels({required this.segmentation, required this.embedding});
 
-  final String segmentationModelPath;
-  final String embeddingModelPath;
-
-  Future<List<Map<String, dynamic>>> detectSpeakers({
-    required String wavFilePath,
-  }) {
-    // Sherpa-ONNX performs native CPU inference. Running it on the main
-    // isolate can freeze Flutter and trigger Android's "isn't responding"
-    // dialog. Create, use, and free the native diarizer inside this isolate.
-    return Isolate.run(
-      () => _detectSpeakersInBackground(
-        wavFilePath,
-        segmentationModelPath,
-        embeddingModelPath,
-      ),
-    );
-  }
-
-  /// Maps detected speaker ranges onto stable backend roles in first
-  /// appearance order. This helper is also used to unit-test 1-3 speaker
-  /// timestamp matching without substituting mock identities for diarization.
-  static Map<String, String> mapDetectedRanges({
-    required List<Map<String, dynamic>> ranges,
-  }) {
-    final ordered =
-        ranges
-            .map((item) {
-              final start = item['start'] is num
-                  ? (item['start'] as num).toDouble()
-                  : double.tryParse('${item['start']}') ?? 0;
-              final end = item['end'] is num
-                  ? (item['end'] as num).toDouble()
-                  : double.tryParse('${item['end']}') ?? 0;
-              return <String, dynamic>{
-                'start': start,
-                'end': end,
-                'speaker_id':
-                    item['speaker_id']?.toString() ??
-                    item['speakerId']?.toString() ??
-                    '',
-              };
-            })
-            .where(
-              (item) =>
-                  (item['speaker_id'] as String).isNotEmpty &&
-                  (item['end'] as double) > (item['start'] as double),
-            )
-            .toList()
-          ..sort(
-            (a, b) => (a['start'] as double).compareTo(b['start'] as double),
-          );
-
-    final ids = <String>{};
-    for (final range in ordered) {
-      ids.add(range['speaker_id'] as String);
-    }
-    if (ids.isEmpty) return const {};
-    if (ids.length > 3) {
-      throw StateError(
-        'Diarization found ${ids.length} speakers; only 1-3 are supported.',
-      );
-    }
-
-    const roles = ['husband', 'wife', 'char_husband'];
-    final stable = ids.toList();
-    return {for (var i = 0; i < stable.length; i++) stable[i]: roles[i]};
-  }
-
-  static Map<String, String> validateRoleAssignments({
-    required Map<String, String> detectedSpeakers,
-    required Map<String, String> assignments,
-  }) {
-    const supportedRoles = {'husband', 'wife', 'char_husband'};
-    if (assignments.length != detectedSpeakers.length ||
-        !assignments.keys.toSet().containsAll(detectedSpeakers.keys)) {
-      throw ArgumentError(
-        'Every detected speaker must be assigned to exactly one character.',
-      );
-    }
-    if (assignments.values.any((role) => !supportedRoles.contains(role))) {
-      throw ArgumentError('Speaker assignments contain an unsupported role.');
-    }
-    if (assignments.values.toSet().length != assignments.length) {
-      throw ArgumentError('Each detected speaker must use a different character.');
-    }
-    return Map.unmodifiable(assignments);
-  }
-
-  /// Selects the diarized speaker with the greatest temporal overlap.
-  /// An exact overlap tie is ambiguous and deliberately returns null.
-  static String? speakerForInterval({
-    required double start,
-    required double end,
-    required List<Map<String, dynamic>> ranges,
-    double minimumOverlapSeconds = 0.05,
-  }) {
-    if (!start.isFinite || !end.isFinite || start < 0 || end <= start) {
-      return null;
-    }
-
-    final overlapBySpeaker = <String, double>{};
-    for (final range in ranges) {
-      final rangeStart = _number(range['start']);
-      final rangeEnd = _number(range['end']);
-      final id = (range['speaker_id'] ?? range['speakerId'])?.toString() ?? '';
-      if (id.isEmpty || !rangeStart.isFinite || !rangeEnd.isFinite ||
-          rangeStart < 0 || rangeEnd <= rangeStart) {
-        continue;
-      }
-      final overlap = (end < rangeEnd ? end : rangeEnd) -
-          (start > rangeStart ? start : rangeStart);
-      if (overlap > 0) {
-        overlapBySpeaker.update(
-          id,
-          (current) => current + overlap,
-          ifAbsent: () => overlap,
-        );
-      }
-    }
-
-    if (overlapBySpeaker.isEmpty) return null;
-    final ranked = overlapBySpeaker.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    if (ranked.first.value < minimumOverlapSeconds) return null;
-    if (ranked.length > 1 &&
-        (ranked.first.value - ranked[1].value).abs() < 0.001) {
-      return null;
-    }
-    return ranked.first.key;
-  }
-
-  static double _number(dynamic value) {
-    if (value is num) return value.toDouble();
-    return double.tryParse(value?.toString() ?? '') ?? double.nan;
-  }
-
-  /// The native handle belongs to the background isolate and is released
-  /// there after inference completes.
-  void release() {}
+  final String segmentation;
+  final String embedding;
 }
 
-Future<List<Map<String, dynamic>>> _detectSpeakersInBackground(
-  String wavFilePath,
-  String segmentationModelPath,
-  String embeddingModelPath,
-) async {
-  await sherpa.initBindingsAsync();
+/// Downloads and caches the official Sherpa-ONNX speaker diarization models.
+class SpeakerModelManager {
+  static final Uri _segmentationUri = Uri.parse(
+    'https://github.com/k2-fsa/sherpa-onnx/releases/download/'
+    'speaker-segmentation-models/'
+    'sherpa-onnx-pyannote-segmentation-3-0.tar.bz2',
+  );
+  static final Uri _embeddingUri = Uri.parse(
+    'https://github.com/k2-fsa/sherpa-onnx/releases/download/'
+    'speaker-recongition-models/'
+    '3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+  );
 
-  sherpa.OfflineSpeakerDiarization? diarizer;
-  try {
-    diarizer = sherpa.OfflineSpeakerDiarization(
-      sherpa.OfflineSpeakerDiarizationConfig(
-        segmentation: sherpa.OfflineSpeakerSegmentationModelConfig(
-          pyannote: sherpa.OfflineSpeakerSegmentationPyannoteModelConfig(
-            model: segmentationModelPath,
-            windowShiftRatio: 0.1,
-          ),
-        ),
-        embedding: sherpa.SpeakerEmbeddingExtractorConfig(
-          model: embeddingModelPath,
-        ),
-        clustering: sherpa.FastClusteringConfig(
-          numClusters: -1,
-          threshold: 0.5,
-        ),
-        minDurationOn: 0.2,
-        minDurationOff: 0.5,
-      ),
-    );
+  Future<SpeakerModels>? _pending;
 
-    final wave = sherpa.readWave(wavFilePath);
-    final segments = diarizer.processWithCallback(
-      samples: wave.samples,
-      callback: (int processed, int total) => 0,
-    );
-
-    return segments
-        .map(
-          (segment) => <String, dynamic>{
-            'start': segment.start,
-            'end': segment.end,
-            'speaker_id': 'speaker_${segment.speaker}',
-          },
-        )
-        .toList();
-  } finally {
-    diarizer?.free();
+  Future<SpeakerModels> ensureModels() {
+    return _pending ??= _ensureModels().whenComplete(() => _pending = null);
   }
+
+  Future<SpeakerModels> _ensureModels() async {
+    final supportDirectory = await getApplicationSupportDirectory();
+    final directory = Directory('${supportDirectory.path}/sherpa_onnx_models');
+    await directory.create(recursive: true);
+
+    final segmentation = File('${directory.path}/segmentation.onnx');
+    final embedding = File('${directory.path}/embedding.onnx');
+
+    if (!await _isUsable(segmentation)) {
+      await _downloadSegmentation(segmentation);
+    }
+    if (!await _isUsable(embedding)) {
+      await _download(_embeddingUri, embedding);
+    }
+
+    return SpeakerModels(
+      segmentation: segmentation.path,
+      embedding: embedding.path,
+    );
+  }
+
+  Future<bool> _isUsable(File file) async {
+    return await file.exists() && await file.length() > 1024 * 1024;
+  }
+
+  Future<void> _downloadSegmentation(File destination) async {
+    final response = await http
+        .get(_segmentationUri)
+        .timeout(const Duration(minutes: 3));
+    if (response.statusCode != 200) {
+      throw HttpException(
+        'Could not download Sherpa-ONNX segmentation model '
+        '(HTTP ${response.statusCode}).',
+        uri: _segmentationUri,
+      );
+    }
+
+    // Decompressing the multi-megabyte archive is CPU-heavy. Keep it off
+    // Flutter's UI isolate so the app remains responsive on lower-end phones.
+    final modelBytes = await Isolate.run(
+      () => _extractSegmentationModel(response.bodyBytes),
+    );
+
+    final temporary = File('${destination.path}.download');
+    try {
+      await temporary.writeAsBytes(modelBytes, flush: true);
+      if (await temporary.length() <= 1024 * 1024) {
+        throw const FormatException(
+          'The downloaded segmentation model is incomplete.',
+        );
+      }
+      if (await destination.exists()) await destination.delete();
+      await temporary.rename(destination.path);
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+  }
+
+  Future<void> _download(Uri uri, File destination) async {
+    final response = await http.get(uri).timeout(const Duration(minutes: 3));
+    if (response.statusCode != 200) {
+      throw HttpException(
+        'Could not download Sherpa-ONNX embedding model '
+        '(HTTP ${response.statusCode}).',
+        uri: uri,
+      );
+    }
+
+    final temporary = File('${destination.path}.download');
+    try {
+      await temporary.writeAsBytes(response.bodyBytes, flush: true);
+      if (await temporary.length() <= 1024 * 1024) {
+        throw const FormatException(
+          'The downloaded embedding model is incomplete.',
+        );
+      }
+      if (await destination.exists()) await destination.delete();
+      await temporary.rename(destination.path);
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+  }
+}
+
+
+/// Decompresses the Sherpa segmentation archive in a background isolate.
+List<int> _extractSegmentationModel(List<int> archiveBytes) {
+  final tarBytes = BZip2Decoder().decodeBytes(archiveBytes);
+  final archive = TarDecoder().decodeBytes(tarBytes);
+
+  for (final file in archive.files) {
+    if (file.isFile &&
+        (file.name == 'model.onnx' ||
+            file.name.endsWith('/model.onnx') ||
+            file.name.endsWith('.onnx'))) {
+      final content = file.content;
+      if (content is List<int>) return content;
+      throw const FormatException(
+        'The Sherpa-ONNX segmentation model has an unsupported archive format.',
+      );
+    }
+  }
+
+  throw const FormatException(
+    'The Sherpa-ONNX segmentation archive does not contain model.onnx.',
+  );
 }
