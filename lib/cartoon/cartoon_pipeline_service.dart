@@ -231,10 +231,10 @@ class CartoonPipelineService {
           );
         }
 
-        if (detectedSpeakers.isEmpty) {
-          throw Exception(
-            'Speaker diarization ya kasa gano magana a cikin audio.',
-          );
+        if (detectedSpeakers == null || detectedSpeakers.isEmpty) {
+  throw Exception(
+    'Speaker diarization ya kasa gano magana a cikin audio.',
+  );
         }
 
         audioForRender = workingAudio;
