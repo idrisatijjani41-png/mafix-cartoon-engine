@@ -231,7 +231,7 @@ class CartoonPipelineService {
           );
         }
 
-        if (detectedSpeakers == null || detectedSpeakers.isEmpty) {
+        if (detectedSpeakers.isEmpty) {
   throw Exception(
     'Speaker diarization ya kasa gano magana a cikin audio.',
   );
