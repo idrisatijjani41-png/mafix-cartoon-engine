@@ -97,10 +97,7 @@ void main() {
       });
       expect(animation.characters.single.characterId, 'c1');
       expect(animation.characters.single.mouthCurve.map((p) => p.t), [0.1, 0.2]);
-      expect(
-        animation.characters.single.stateAt(0.25),
-        'open',
-      );
+      expect(animation.characters.single.stateAt(0.25), 'open');
     });
 
     test('parses render readiness, timeline, audio metadata, and image refs', () {
@@ -176,19 +173,41 @@ void main() {
       );
     });
 
-    test('rejects more than three speakers and empty/invalid output', () {
+    test('limits detected voices to the prompt-defined character count', () {
+      final fourVoices = List.generate(
+        4,
+        (index) => {
+          'start': index.toDouble(),
+          'end': index + 0.5,
+          'speaker_id': 'speaker_$index',
+        },
+      );
+
+      // Extra/background voices must never create extra characters.
+      expect(
+        SpeakerDiarizationService.mapDetectedRanges(ranges: fourVoices),
+        {
+          'speaker_0': 'husband',
+          'speaker_1': 'wife',
+          'speaker_2': 'char_husband',
+        },
+      );
+      expect(
+        SpeakerDiarizationService.mapDetectedRanges(
+          ranges: fourVoices,
+          expectedSpeakerCount: 2,
+        ),
+        {
+          'speaker_0': 'husband',
+          'speaker_1': 'wife',
+        },
+      );
       expect(
         () => SpeakerDiarizationService.mapDetectedRanges(
-          ranges: List.generate(
-            4,
-            (index) => {
-              'start': index.toDouble(),
-              'end': index + 0.5,
-              'speaker_id': 'speaker_$index',
-            },
-          ),
+          ranges: fourVoices,
+          expectedSpeakerCount: 4,
         ),
-        throwsStateError,
+        throwsArgumentError,
       );
       expect(SpeakerDiarizationService.mapDetectedRanges(ranges: []), isEmpty);
       expect(
