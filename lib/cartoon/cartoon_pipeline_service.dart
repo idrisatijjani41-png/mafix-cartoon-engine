@@ -421,6 +421,8 @@ class CartoonPipelineService {
         throw Exception('Ba a iya kammala samar da duk character images ba.');
       }
 
+      String? sceneImagePath;
+
       _progress(onProgress, 'Ana karɓar render manifest...', 0.70);
       final manifestResponse = await api.getRenderManifest(jobId);
       final manifest = RenderManifest.fromJson(manifestResponse);
@@ -428,6 +430,21 @@ class CartoonPipelineService {
 
       if (!manifest.ready) {
         throw Exception('Render manifest bai nuna ready=true ba.');
+      }
+
+      final sceneUrl = manifest.raw['scene_url']?.toString().trim();
+      if (sceneUrl != null && sceneUrl.isNotEmpty) {
+        _progress(onProgress, 'Ana sauke background scene...', 0.71);
+        final sceneBytes = await api.downloadImageBytes(sceneUrl);
+        if (sceneBytes.isEmpty || sceneBytes.length > 12 * 1024 * 1024) {
+          throw Exception('Worker ya dawo da background scene mara inganci ko ya wuce 12 MB.');
+        }
+        final sceneFile = File(
+          '${directory.path}/mafix_scene_${DateTime.now().microsecondsSinceEpoch}.png',
+        );
+        await sceneFile.writeAsBytes(sceneBytes, flush: true);
+        temporaryImages.add(sceneFile);
+        sceneImagePath = sceneFile.path;
       }
       if (manifest.unassignedSegments.isNotEmpty) {
         throw Exception('Akwai dialogue segments da ba a sanya musu speaker ba.');
@@ -613,7 +630,7 @@ class CartoonPipelineService {
               .toList(),
           'renderManifest': manifest.raw,
           'animation': animation.raw,
-          'scenes': _extractScenes(manifest.raw),
+          'scenes': _scenesForRender(manifest.raw, sceneImagePath),
           'backgrounds': _extractBackgrounds(manifest.raw),
         },
       );
@@ -953,6 +970,21 @@ class CartoonPipelineService {
   double _doubleDiarization(dynamic value) {
     if (value is num) return value.toDouble();
     return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
+  List<Map<String, dynamic>> _scenesForRender(
+    Map<String, dynamic> manifest,
+    String? localScenePath,
+  ) {
+    final scenes = _extractScenes(manifest);
+    if (localScenePath == null || localScenePath.isEmpty) return scenes;
+
+    // Android's renderer needs a local file path, not the Worker's remote URL.
+    scenes.insert(0, <String, dynamic>{
+      'start': 0,
+      'imagePath': localScenePath,
+    });
+    return scenes;
   }
 
   List<Map<String, dynamic>> _extractScenes(Map<String, dynamic> manifest) {
