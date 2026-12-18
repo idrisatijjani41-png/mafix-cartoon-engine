@@ -167,7 +167,7 @@ Future<List<Map<String, dynamic>>> _detectSpeakersInBackground(
           model: embeddingModelPath,
         ),
         clustering: sherpa.FastClusteringConfig(
-          numClusters: -1,
+          numClusters: -2,
           threshold: 0.5,
         ),
         minDurationOn: 0.2,
