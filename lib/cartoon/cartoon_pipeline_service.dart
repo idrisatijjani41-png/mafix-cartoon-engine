@@ -219,7 +219,7 @@ class CartoonPipelineService {
         try {
           detectedSpeakers = await diarization.detectSpeakers(
             wavFilePath: temporaryWav.path,
-            expectedSpeakerCount: expectedSpeakerCount!,
+            expectedSpeakerCount: expectedSpeakerCount,
           );
         } catch (error) {
           throw Exception(
@@ -231,7 +231,7 @@ class CartoonPipelineService {
         // first-heard order. Extra/background voices are ignored.
         final allowedRoles = SpeakerDiarizationService.mapDetectedRanges(
           ranges: detectedSpeakers,
-          expectedSpeakerCount: expectedSpeakerCount!,
+          expectedSpeakerCount: expectedSpeakerCount,
         );
         final allowedSpeakerIds = allowedRoles.keys.toSet();
         detectedSpeakers = detectedSpeakers
@@ -269,7 +269,7 @@ class CartoonPipelineService {
           ? _makeSpeakerRoles(segments)
           : _makeDiarizedSpeakerRoles(
               detectedSpeakers ?? const [],
-              expectedSpeakerCount: expectedSpeakerCount!,
+              expectedSpeakerCount: expectedSpeakerCount,
             );
 
       if (workingAudio != null && onSpeakerAssignments != null) {
