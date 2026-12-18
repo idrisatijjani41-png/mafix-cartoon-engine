@@ -108,13 +108,14 @@ class CartoonPipelineService {
         await originalAudio.copy(workingAudio.path);
       }
 
-      // The prompt, not the audio, defines the cast size. This count is
-      // passed into diarization so background voices cannot add characters.
+      // The prompt defines the cast. Send the same cast metadata to the
+      // Worker that is used to constrain speaker diarization.
+      final promptCharacters = _charactersFromPrompt(prompt);
       final expectedSpeakerCount = workingAudio == null
           ? null
           : _expectedSpeakerCountFromPrompt(prompt);
-      // Original-audio diarization always receives a non-null speaker count.
-      final diarizationSpeakerCount = expectedSpeakerCount ?? 2;
+      final diarizationSpeakerCount = expectedSpeakerCount ??
+          promptCharacters.where((character) => character['silent'] != true).length;
 
       _progress(onProgress, 'Ana aika prompt zuwa backend...', 0.03);
 
@@ -126,6 +127,7 @@ class CartoonPipelineService {
         audioMimeType: originalAudioMimeType,
         style: 'flat 2D cartoon',
         audioMode: workingAudio == null ? 'generated_tts' : 'original',
+        characters: promptCharacters,
       );
 
       final jobId = api.extractJobId(created);
@@ -229,8 +231,6 @@ class CartoonPipelineService {
           );
         }
 
-        // Keep only the number of speaker IDs allowed by the prompt, in
-        // first-heard order. Extra/background voices are ignored.
         final allowedRoles = SpeakerDiarizationService.mapDetectedRanges(
           ranges: detectedSpeakers,
           expectedSpeakerCount: diarizationSpeakerCount,
@@ -471,8 +471,6 @@ class CartoonPipelineService {
         }
       }
 
-      // Only speaking roles must have a diarized assignment. Silent characters
-      // defined by the prompt remain in the render cast.
       final missingRoles = speakerRoles.values
           .where((role) => !characterRoles.containsKey(role))
           .toSet();
@@ -559,8 +557,6 @@ class CartoonPipelineService {
         );
       }
 
-      // Do not remove silent prompt-defined characters. The prompt controls
-      // the cast; diarization only supplies mouth movement for audible roles.
       if (renderCharacters.isEmpty) {
         throw Exception('Babu characters da za a iya render.');
       }
@@ -657,73 +653,100 @@ class CartoonPipelineService {
     }
   }
 
-  /// Reads only the prompt's cast declaration. Audio is never used to decide
-  /// how many characters exist.
-  int _expectedSpeakerCountFromPrompt(String prompt) {
-    final text = prompt.toLowerCase();
-
-    final explicit = RegExp(
-      r'\b(one|1|two|2|three|3)\s+'
-      r'(?:main\s+|different\s+|separate\s+)?'
-      r'(characters?|people|persons?)\b',
-    ).firstMatch(text);
-
-    if (explicit != null) {
-      final token = explicit.group(1)!;
-      final count = switch (token) {
-        'one' || '1' => 1,
-        'two' || '2' => 2,
-        'three' || '3' => 3,
-        _ => 0,
-      };
-      if (count >= 1 && count <= 3) return count;
-    }
+  /// Extracts prompt-defined characters and their speaking status.
+  /// An explicitly silent character remains in the cast but is not diarized.
+  List<Map<String, dynamic>> _charactersFromPrompt(String prompt) {
+    final lower = prompt.toLowerCase();
+    final names = <String>[];
 
     final castLine = RegExp(
       r'(?:^|\n)\s*(?:characters?|cast)\s*:\s*([^\n]+)',
       caseSensitive: false,
     ).firstMatch(prompt);
+
     if (castLine != null) {
-      final names = castLine.group(1)!
+      final rawNames = castLine.group(1)!
           .replaceAll(RegExp(r'[.;].*$'), '')
-          .split(RegExp(r'\s*(?:,|&|\band\b|\bplus\b)\s*'))
-          .map((name) => name.trim())
-          .where((name) => name.isNotEmpty)
-          .toList();
-      if (names.length >= 1 && names.length <= 3) return names.length;
+          .split(RegExp(r'\s*(?:,|&|\band\b|\bplus\b)\s*'));
+      for (final raw in rawNames) {
+        final name = raw.trim().replaceAll(RegExp(r'^[\-•\d.)\s]+'), '');
+        if (name.isNotEmpty && !names.any((n) => n.toLowerCase() == name.toLowerCase())) {
+          names.add(name);
+        }
+      }
     }
 
-    final hasSmartBoy = RegExp(r'\bsmart\s*boy\b').hasMatch(text);
-    final hasTeacher = RegExp(r'\bteacher\b').hasMatch(text);
-    final hasHusband = RegExp(r'\bhusband\b').hasMatch(text);
-    final hasWife = RegExp(r'\bwife\b').hasMatch(text);
-    final hasStudent = RegExp(r'\bstudent\b').hasMatch(text);
-
-    if ((hasSmartBoy && hasTeacher) ||
-        (hasHusband && hasWife) ||
-        (hasTeacher && hasStudent)) {
-      return 2;
+    if (names.isEmpty) {
+      const knownCharacters = <String>[
+        'Smart Boy',
+        'Teacher',
+        'Husband',
+        'Wife',
+        'Malam',
+        'Student',
+        'Mother',
+        'Father',
+        'Girl',
+        'Boy',
+      ];
+      for (final name in knownCharacters) {
+        final pattern = name == 'Boy'
+            ? RegExp(r'\bboy\b', caseSensitive: false)
+            : RegExp(RegExp.escape(name), caseSensitive: false);
+        if (pattern.hasMatch(prompt) &&
+            !names.any((n) => n.toLowerCase() == name.toLowerCase())) {
+          names.add(name);
+        }
+      }
     }
 
-    final knownCharacterTerms = <RegExp>[
-      RegExp(r'\bsmart\s*boy\b'),
-      RegExp(r'\bteacher\b'),
-      RegExp(r'\bmalam\b'),
-      RegExp(r'\bhusband\b'),
-      RegExp(r'\bwife\b'),
-      RegExp(r'\bstudent\b'),
-      RegExp(r'\bgirl\b'),
-      if (!hasSmartBoy) RegExp(r'\bboy\b'),
-      RegExp(r'\bmother\b'),
-      RegExp(r'\bfather\b'),
-    ];
-    final found = knownCharacterTerms.where((term) => term.hasMatch(text)).length;
-    if (found == 1) return 1;
+    if (names.isEmpty) {
+      throw FormatException(
+        'Ba a gano sunayen characters a prompt ba. '
+        'Ka rubuta "Characters: Smart Boy, Teacher".',
+      );
+    }
+    if (names.length > 8) {
+      throw FormatException('Prompt ya ƙunshi characters fiye da 8.');
+    }
 
-    throw FormatException(
-      'Ka bayyana adadin characters a prompt: 1, 2, ko 3. '
-      'Misali: "Create 2 characters: Smart Boy and Teacher."',
-    );
+    return names.map((name) {
+      final escaped = RegExp.escape(name);
+      final silent = RegExp(
+        '(?:silent|does not speak|never speaks|no dialogue)[^\\n]{0,80}$escaped'
+        '|$escaped[^\\n]{0,80}(?:silent|does not speak|never speaks|no dialogue)',
+        caseSensitive: false,
+      ).hasMatch(prompt);
+      final normalized = name.toLowerCase();
+      final role = normalized.contains('teacher') || normalized == 'malam'
+          ? 'husband'
+          : normalized.contains('wife') || normalized.contains('mother')
+              ? 'wife'
+              : normalized.contains('smart boy') ||
+                      normalized == 'boy' ||
+                      normalized.contains('student')
+                  ? 'char_husband'
+                  : '';
+      return <String, dynamic>{
+        'name': name,
+        if (role.isNotEmpty) 'role': role,
+        'silent': silent,
+      };
+    }).toList(growable: false);
+  }
+
+  /// Reads only the prompt's cast declaration. Audio never defines cast size.
+  int _expectedSpeakerCountFromPrompt(String prompt) {
+    final characters = _charactersFromPrompt(prompt);
+    final speakingCount =
+        characters.where((character) => character['silent'] != true).length;
+    if (speakingCount < 1 || speakingCount > 3) {
+      throw FormatException(
+        'Audio mode yana bukatar characters masu magana 1 zuwa 3. '
+        'An gano $speakingCount.',
+      );
+    }
+    return speakingCount;
   }
 
   Future<void> _runBuildSteps({
