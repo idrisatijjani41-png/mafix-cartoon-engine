@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -13,6 +14,26 @@ import kotlin.math.sin
 /** Draws animated characters. If a reference bitmap is supplied, it is used as
  * the character artwork instead of drawing the built-in vector puppet. */
 internal object PuppetArtist {
+
+    // Cache mouth detection per uploaded bitmap so FaceDetector is not run
+    // repeatedly while rendering every video frame.
+    private val mouthPositionCache = WeakHashMap<Bitmap, MouthCoordinates?>()
+
+    private fun detectMouthPosition(bitmap: Bitmap): MouthCoordinates? {
+        synchronized(mouthPositionCache) {
+            if (mouthPositionCache.containsKey(bitmap)) {
+                return mouthPositionCache[bitmap]
+            }
+        }
+
+        val detected = MouthPositionResolver.detect(bitmap)
+
+        synchronized(mouthPositionCache) {
+            mouthPositionCache[bitmap] = detected
+        }
+
+        return detected
+    }
 
     private class Look(
         val height: Float,
@@ -111,15 +132,53 @@ internal object PuppetArtist {
             }
             canvas.drawBitmap(bitmap, null, fitted, imagePaint)
 
-            // Simple mouth animation is placed over the face area of the portrait.
-            // This keeps the uploaded character visible while giving speech movement.
+            // Place the animated mouth using the face position detected in the
+            // uploaded image. If detection fails, use the previous fallback.
             if (speaking) {
-                val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(92, 24, 34) }
-                val mouthRect = when (mouth) {
-                    MouthShape.CLOSED -> RectF(-12f, -385f, 12f, -381f)
-                    MouthShape.WIDE -> RectF(-17f, -397f, 17f, -372f)
-                    else -> RectF(-14f, -392f, 14f, -377f)
+                val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(92, 24, 34)
                 }
+
+                val detected = detectMouthPosition(bitmap)
+
+                val mouthRect = if (detected != null) {
+                    val centerX = fitted.left + fitted.width() * detected.centerX
+                    val centerY = fitted.top + fitted.height() * detected.centerY
+
+                    val halfWidth = fitted.width() * detected.width / 2f
+                    val halfHeight = fitted.height() * detected.height / 2f
+
+                    when (mouth) {
+                        MouthShape.CLOSED -> RectF(
+                            centerX - halfWidth,
+                            centerY - halfHeight * 0.15f,
+                            centerX + halfWidth,
+                            centerY + halfHeight * 0.15f
+                        )
+
+                        MouthShape.WIDE -> RectF(
+                            centerX - halfWidth * 1.15f,
+                            centerY - halfHeight * 1.35f,
+                            centerX + halfWidth * 1.15f,
+                            centerY + halfHeight * 1.35f
+                        )
+
+                        else -> RectF(
+                            centerX - halfWidth,
+                            centerY - halfHeight,
+                            centerX + halfWidth,
+                            centerY + halfHeight
+                        )
+                    }
+                } else {
+                    // Fallback if automatic face detection fails.
+                    when (mouth) {
+                        MouthShape.CLOSED -> RectF(-12f, -385f, 12f, -381f)
+                        MouthShape.WIDE -> RectF(-17f, -397f, 17f, -372f)
+                        else -> RectF(-14f, -392f, 14f, -377f)
+                    }
+                }
+
                 canvas.drawOval(mouthRect, mouthPaint)
             }
         } else {
