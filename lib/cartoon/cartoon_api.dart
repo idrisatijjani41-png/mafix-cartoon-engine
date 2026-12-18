@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -10,10 +9,7 @@ import 'package:http_parser/http_parser.dart';
 import 'audio_format_policy.dart';
 
 String? _nonEmptyString(Object? value) {
-  if (value is! String) {
-    return null;
-  }
-
+  if (value is! String) return null;
   final trimmed = value.trim();
   return trimmed.isEmpty ? null : trimmed;
 }
@@ -35,7 +31,6 @@ class CartoonApiException implements Exception {
     final status = normalizedCode == null || normalizedCode.isEmpty
         ? '$statusCode'
         : '$statusCode $normalizedCode';
-
     return 'CartoonApiException($status): $message';
   }
 }
@@ -45,6 +40,7 @@ class CartoonApi {
       'https://mafix-cartoon-engine.idrisatijjani41.workers.dev';
 
   static const int maxAudioBytes = AudioFormatPolicy.maxAudioBytes;
+  static const int maxCharacterImageBytes = 8 * 1024 * 1024;
 
   final String ownerKey;
   final http.Client _client;
@@ -64,7 +60,6 @@ class CartoonApi {
 
   String extractJobId(Map<String, dynamic> response) {
     final nestedJob = response['job'];
-
     final value = response['job_id'] ??
         response['jobId'] ??
         response['id'] ??
@@ -75,33 +70,19 @@ class CartoonApi {
     if (value == null || value.toString().trim().isEmpty) {
       throw Exception('Worker bai dawo da Job ID ba.');
     }
-
     return value.toString();
   }
 
-  Future<Map<String, dynamic>> _decode(
-    http.Response response,
-  ) async {
+  Future<Map<String, dynamic>> _decode(http.Response response) async {
     final body = response.body.trim();
-
-    if (body.isEmpty) {
-      return <String, dynamic>{};
-    }
+    if (body.isEmpty) return <String, dynamic>{};
 
     try {
       final decoded = jsonDecode(body);
-
-      if (decoded is Map<String, dynamic>) {
-        return decoded;
-      }
-
-      return <String, dynamic>{
-        'data': decoded,
-      };
+      if (decoded is Map<String, dynamic>) return decoded;
+      return <String, dynamic>{'data': decoded};
     } catch (_) {
-      return <String, dynamic>{
-        'message': body,
-      };
+      return <String, dynamic>{'message': body};
     }
   }
 
@@ -109,9 +90,7 @@ class CartoonApi {
     http.Response response,
   ) async {
     final data = await _decode(response);
-
-    if (response.statusCode < 200 ||
-        response.statusCode >= 300) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
       final error = data['error'];
       String? code;
       String? message;
@@ -133,21 +112,22 @@ class CartoonApi {
         code: code,
       );
     }
-
     return data;
   }
 
   Future<Map<String, dynamic>> getStatus() async {
     final response = await _client
-        .get(
-          _uri('/v1/status'),
-          headers: _headers,
-        )
+        .get(_uri('/v1/status'), headers: _headers)
         .timeout(const Duration(seconds: 30));
-
     return _checkResponse(response);
   }
 
+  /// Creates a job using the Worker v2 multipart contract.
+  ///
+  /// [characters] is optional for backward compatibility. When supplied,
+  /// each entry should contain a stable `name` and an `appearance`.
+  /// The Worker uses this metadata to preserve prompt-defined character
+  /// identities instead of inventing generic speaker labels.
   Future<Map<String, dynamic>> createJob({
     required String prompt,
     required int targetSeconds,
@@ -156,15 +136,14 @@ class CartoonApi {
     String? audioMimeType,
     String style = 'flat 2D cartoon',
     String audioMode = 'generated_tts',
+    List<Map<String, dynamic>> characters = const [],
   }) async {
     if (targetSeconds <= 0) {
       throw Exception('Invalid target video duration.');
     }
-
     if (audioFile == null && audioMode == 'original') {
       throw Exception('Original-audio mode requires an audio file.');
     }
-
     if (audioFile != null && audioMode != 'original') {
       throw Exception('Uploaded audio must use original-audio mode.');
     }
@@ -176,7 +155,6 @@ class CartoonApi {
       if (!await audioFile.exists()) {
         throw Exception('Audio file was not found.');
       }
-
       fileSize = await audioFile.length();
       fileName ??= audioFile.uri.pathSegments.last;
     }
@@ -187,10 +165,8 @@ class CartoonApi {
       audioFileName: fileName,
       audioBytes: fileSize,
     );
+    if (validationError != null) throw Exception(validationError);
 
-    if (validationError != null) {
-      throw Exception(validationError);
-    }
     if (audioFile != null &&
         audioMimeType != null &&
         audioMimeType != AudioFormatPolicy.mimeTypeFor(fileName!)) {
@@ -201,18 +177,32 @@ class CartoonApi {
       );
     }
 
-    final request = http.MultipartRequest(
-      'POST',
-      _uri('/v1/jobs'),
-    );
+    final normalizedCharacters = characters
+        .map((character) => <String, dynamic>{
+              if (_nonEmptyString(character['name']) != null)
+                'name': _nonEmptyString(character['name'])!,
+              if (_nonEmptyString(character['appearance']) != null)
+                'appearance': _nonEmptyString(character['appearance'])!,
+              if (_nonEmptyString(character['role']) != null)
+                'role': _nonEmptyString(character['role'])!,
+              if (character['silent'] is bool)
+                'silent': character['silent'] as bool,
+            })
+        .where((character) => character.containsKey('name'))
+        .toList(growable: false);
 
-    request.headers.addAll(_headers);
-
-    request.fields['meta'] = jsonEncode({
+    final meta = <String, dynamic>{
       'prompt': prompt.trim(),
       'target_seconds': targetSeconds,
       'style': style,
-    });
+      'visual_style': '2D',
+      if (normalizedCharacters.isNotEmpty)
+        'characters': normalizedCharacters,
+    };
+
+    final request = http.MultipartRequest('POST', _uri('/v1/jobs'));
+    request.headers.addAll(_headers);
+    request.fields['meta'] = jsonEncode(meta);
 
     if (audioFile != null) {
       request.files.add(
@@ -220,7 +210,9 @@ class CartoonApi {
           'audio',
           audioFile.path,
           filename: fileName,
-          contentType: MediaType.parse(AudioFormatPolicy.mimeTypeFor(fileName!)),
+          contentType: MediaType.parse(
+            AudioFormatPolicy.mimeTypeFor(fileName!),
+          ),
         ),
       );
     }
@@ -228,29 +220,19 @@ class CartoonApi {
     final streamedResponse = await _client
         .send(request)
         .timeout(const Duration(minutes: 5));
-
     final response = await http.Response.fromStream(streamedResponse)
         .timeout(const Duration(minutes: 5));
-
     return _checkResponse(response);
   }
 
-  Future<Map<String, dynamic>> getJob(
-    String jobId,
-  ) async {
+  Future<Map<String, dynamic>> getJob(String jobId) async {
     final response = await _client
-        .get(
-          _uri('/v1/jobs/$jobId'),
-          headers: _headers,
-        )
+        .get(_uri('/v1/jobs/$jobId'), headers: _headers)
         .timeout(const Duration(seconds: 60));
-
     return _checkResponse(response);
   }
 
-  Future<Map<String, dynamic>> buildJob(
-    String jobId,
-  ) async {
+  Future<Map<String, dynamic>> buildJob(String jobId) async {
     final response = await _client
         .post(
           _uri('/v1/jobs/$jobId/build'),
@@ -261,7 +243,6 @@ class CartoonApi {
           body: jsonEncode(<String, dynamic>{}),
         )
         .timeout(const Duration(minutes: 5));
-
     return _checkResponse(response);
   }
 
@@ -283,12 +264,9 @@ class CartoonApi {
             ..._headers,
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({
-            'assignments': workerAssignments,
-          }),
+          body: jsonEncode({'assignments': workerAssignments}),
         )
         .timeout(const Duration(minutes: 2));
-
     return _checkResponse(response);
   }
 
@@ -303,16 +281,11 @@ class CartoonApi {
             ..._headers,
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({
-            'have': have,
-          }),
+          body: jsonEncode({'have': have}),
         )
         .timeout(const Duration(minutes: 5));
-
     return _checkResponse(response);
   }
-
-  static const int maxCharacterImageBytes = 8 * 1024 * 1024;
 
   Future<Map<String, dynamic>> uploadCharacterImage({
     required String jobId,
@@ -328,11 +301,8 @@ class CartoonApi {
       throw Exception('Kowane hoton cartoon dole ya kasance ƙasa da 8 MB.');
     }
 
-    final extension = imageFile.uri.pathSegments.last
-        .split('.')
-        .last
-        .toLowerCase();
-
+    final extension =
+        imageFile.uri.pathSegments.last.split('.').last.toLowerCase();
     final mimeType = switch (extension) {
       'jpg' || 'jpeg' => 'image/jpeg',
       'png' => 'image/png',
@@ -344,7 +314,6 @@ class CartoonApi {
       'POST',
       _uri('/v1/jobs/$jobId/images'),
     );
-
     request.headers.addAll(_headers);
     request.fields['character_id'] = characterId;
     request.files.add(
@@ -361,54 +330,32 @@ class CartoonApi {
         .timeout(const Duration(minutes: 3));
     final response = await http.Response.fromStream(streamedResponse)
         .timeout(const Duration(minutes: 3));
-
     return _checkResponse(response);
   }
 
-  Future<Map<String, dynamic>> getAnimation(
-    String jobId,
-  ) async {
+  Future<Map<String, dynamic>> getAnimation(String jobId) async {
     final response = await _client
-        .get(
-          _uri('/v1/jobs/$jobId/animation'),
-          headers: _headers,
-        )
+        .get(_uri('/v1/jobs/$jobId/animation'), headers: _headers)
         .timeout(const Duration(minutes: 2));
-
     return _checkResponse(response);
   }
 
-  Future<Map<String, dynamic>> getRenderManifest(
-    String jobId,
-  ) async {
+  Future<Map<String, dynamic>> getRenderManifest(String jobId) async {
     final response = await _client
-        .get(
-          _uri('/v1/jobs/$jobId/render-manifest'),
-          headers: _headers,
-        )
+        .get(_uri('/v1/jobs/$jobId/render-manifest'), headers: _headers)
         .timeout(const Duration(seconds: 90));
-
     return _checkResponse(response);
   }
 
-  Future<Map<String, dynamic>> getTimeline(
-    String jobId,
-  ) async {
+  Future<Map<String, dynamic>> getTimeline(String jobId) async {
     final response = await _client
-        .get(
-          _uri('/v1/jobs/$jobId/timeline'),
-          headers: _headers,
-        )
+        .get(_uri('/v1/jobs/$jobId/timeline'), headers: _headers)
         .timeout(const Duration(seconds: 90));
-
     return _checkResponse(response);
   }
 
-  Future<Uint8List> downloadImageBytes(
-    String imageUrl,
-  ) async {
+  Future<Uint8List> downloadImageBytes(String imageUrl) async {
     final uri = Uri.tryParse(imageUrl);
-
     if (uri == null ||
         (uri.scheme != 'https' && uri.scheme != 'http')) {
       throw Exception('Invalid image URL.');
@@ -428,22 +375,15 @@ class CartoonApi {
         'Image download failed: HTTP ${response.statusCode}',
       );
     }
-
     if (response.bodyBytes.isEmpty) {
       throw Exception('Downloaded image is empty.');
     }
-
     return response.bodyBytes;
   }
 
-  Future<Uint8List> downloadAudio(
-    String jobId,
-  ) async {
+  Future<Uint8List> downloadAudio(String jobId) async {
     final response = await _client
-        .get(
-          _uri('/v1/jobs/$jobId/audio'),
-          headers: _headers,
-        )
+        .get(_uri('/v1/jobs/$jobId/audio'), headers: _headers)
         .timeout(const Duration(minutes: 3));
 
     if (response.statusCode != 200) {
@@ -451,7 +391,6 @@ class CartoonApi {
         'Audio download failed: HTTP ${response.statusCode}',
       );
     }
-
     return response.bodyBytes;
   }
 
