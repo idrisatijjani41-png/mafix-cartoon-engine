@@ -3,7 +3,10 @@ import 'dart:isolate';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 /// Offline speaker detection. Input must be a mono 16 kHz PCM WAV file.
-/// Both ONNX model paths must already exist on the device.
+///
+/// The prompt-defined character count is the source of truth. Pass that count
+/// through [expectedSpeakerCount] so audio cannot create extra characters.
+/// The supported cast size is 1-3 characters.
 class SpeakerDiarizationService {
   SpeakerDiarizationService({
     required this.segmentationModelPath,
@@ -15,20 +18,32 @@ class SpeakerDiarizationService {
 
   Future<List<Map<String, dynamic>>> detectSpeakers({
     required String wavFilePath,
+    int expectedSpeakerCount = 2,
   }) {
+    _validateExpectedSpeakerCount(expectedSpeakerCount);
+
     // Native inference runs away from Flutter's UI isolate.
     return Isolate.run(
       () => _detectSpeakersInBackground(
         wavFilePath,
         segmentationModelPath,
         embeddingModelPath,
+        expectedSpeakerCount,
       ),
     );
   }
 
+  /// Maps diarization IDs to the available character roles.
+  ///
+  /// [expectedSpeakerCount] must come from the prompt-defined cast, not from
+  /// the number of voices heard in the audio. If diarization returns more
+  /// distinct IDs than the prompt allows, the extra IDs are ignored.
   static Map<String, String> mapDetectedRanges({
     required List<Map<String, dynamic>> ranges,
+    int expectedSpeakerCount = 3,
   }) {
+    _validateExpectedSpeakerCount(expectedSpeakerCount);
+
     final ordered = ranges
         .map((item) {
           final start = _number(item['start']);
@@ -45,6 +60,9 @@ class SpeakerDiarizationService {
         .where(
           (item) =>
               (item['speaker_id'] as String).isNotEmpty &&
+              (item['start'] as double).isFinite &&
+              (item['end'] as double).isFinite &&
+              (item['start'] as double) >= 0 &&
               (item['end'] as double) > (item['start'] as double),
         )
         .toList()
@@ -52,20 +70,20 @@ class SpeakerDiarizationService {
         (a, b) => (a['start'] as double).compareTo(b['start'] as double),
       );
 
-    final ids = <String>{};
+    // Preserve first-heard order for stable role assignment. Never create
+    // additional roles when the audio contains extra/background voices.
+    final ids = <String>[];
     for (final range in ordered) {
-      ids.add(range['speaker_id'] as String);
-    }
-    if (ids.isEmpty) return const {};
-    if (ids.length > 3) {
-      throw StateError(
-        'Diarization found ${ids.length} speakers; only 1-3 are supported.',
-      );
+      final id = range['speaker_id'] as String;
+      if (!ids.contains(id) && ids.length < expectedSpeakerCount) {
+        ids.add(id);
+      }
     }
 
     const roles = ['husband', 'wife', 'char_husband'];
-    final stable = ids.toList();
-    return {for (var i = 0; i < stable.length; i++) stable[i]: roles[i]};
+    return {
+      for (var i = 0; i < ids.length; i++) ids[i]: roles[i],
+    };
   }
 
   static Map<String, String> validateRoleAssignments({
@@ -137,6 +155,16 @@ class SpeakerDiarizationService {
     return ranked.first.key;
   }
 
+  static void _validateExpectedSpeakerCount(int count) {
+    if (count < 1 || count > 3) {
+      throw ArgumentError.value(
+        count,
+        'expectedSpeakerCount',
+        'The prompt must define between 1 and 3 characters.',
+      );
+    }
+  }
+
   static double _number(dynamic value) {
     if (value is num) return value.toDouble();
     return double.tryParse(value?.toString() ?? '') ?? double.nan;
@@ -150,6 +178,7 @@ Future<List<Map<String, dynamic>>> _detectSpeakersInBackground(
   String wavFilePath,
   String segmentationModelPath,
   String embeddingModelPath,
+  int expectedSpeakerCount,
 ) async {
   await sherpa.initBindingsAsync();
   sherpa.OfflineSpeakerDiarization? diarizer;
@@ -167,7 +196,8 @@ Future<List<Map<String, dynamic>>> _detectSpeakersInBackground(
           model: embeddingModelPath,
         ),
         clustering: sherpa.FastClusteringConfig(
-          numClusters: 2,
+          // Fixed to the prompt-defined cast size, never audio-inferred size.
+          numClusters: expectedSpeakerCount,
           threshold: 0.5,
         ),
         minDurationOn: 0.2,
