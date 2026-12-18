@@ -656,7 +656,6 @@ class CartoonPipelineService {
   /// Extracts prompt-defined characters and their speaking status.
   /// An explicitly silent character remains in the cast but is not diarized.
   List<Map<String, dynamic>> _charactersFromPrompt(String prompt) {
-    final lower = prompt.toLowerCase();
     final names = <String>[];
 
     final castLine = RegExp(
