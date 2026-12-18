@@ -1,5 +1,6 @@
 package com.mafix.mafix_ai
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,7 +10,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Draws jointed 2D characters that walk, gesture, blink and talk. */
+/** Draws animated characters. If a reference bitmap is supplied, it is used as
+ * the character artwork instead of drawing the built-in vector puppet. */
 internal object PuppetArtist {
 
     private class Look(
@@ -61,7 +63,8 @@ internal object PuppetArtist {
         frameWidth: Int,
         groundY: Float,
         speaking: Boolean,
-        mouth: MouthShape
+        mouth: MouthShape,
+        bitmap: Bitmap? = null
     ) {
         val look = lookFor(role, cast)
         val (progress, walking) = walk(seconds, duration, index)
@@ -71,7 +74,7 @@ internal object PuppetArtist {
         val outside = if (fromLeft) -150f else frameWidth + 150f
         var x = outside + (mark - outside) * progress
 
-        // Every few seconds a character takes a short stroll and returns.
+        // Small idle movement keeps the character from looking frozen.
         val cycle = (seconds + index * 3.7) % 11.0
         var strolling = false
         if (!walking && !speaking && cycle < 2.4) {
@@ -90,14 +93,57 @@ internal object PuppetArtist {
 
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         fill.color = Color.argb(60, 0, 0, 0)
-        canvas.drawOval(RectF(-80f, -12f, 80f, 12f), fill)
+        canvas.drawOval(RectF(-100f, -9f, 100f, 9f), fill)
 
+        if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+            // Fit the uploaded full-body/portrait image into the character space.
+            // The bitmap is drawn with its original transparency and aspect ratio.
+            val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val target = RectF(-155f, -510f, 155f, -12f)
+            val sourceRatio = bitmap.width.toFloat() / bitmap.height.toFloat()
+            val targetRatio = target.width() / target.height()
+            val fitted = if (sourceRatio > targetRatio) {
+                val h = target.width() / sourceRatio
+                RectF(target.left, target.centerY() - h / 2f, target.right, target.centerY() + h / 2f)
+            } else {
+                val w = target.height() * sourceRatio
+                RectF(target.centerX() - w / 2f, target.top, target.centerX() + w / 2f, target.bottom)
+            }
+            canvas.drawBitmap(bitmap, null, fitted, imagePaint)
+
+            // Simple mouth animation is placed over the face area of the portrait.
+            // This keeps the uploaded character visible while giving speech movement.
+            if (speaking) {
+                val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(92, 24, 34) }
+                val mouthRect = when (mouth) {
+                    MouthShape.CLOSED -> RectF(-12f, -385f, 12f, -381f)
+                    MouthShape.WIDE -> RectF(-17f, -397f, 17f, -372f)
+                    else -> RectF(-14f, -392f, 14f, -377f)
+                }
+                canvas.drawOval(mouthRect, mouthPaint)
+            }
+        } else {
+            drawVectorCharacter(canvas, look, index, seconds, step, speaking, mouth)
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawVectorCharacter(
+        canvas: Canvas,
+        look: Look,
+        index: Int,
+        seconds: Double,
+        step: Float,
+        speaking: Boolean,
+        mouth: MouthShape
+    ) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         val limb = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
 
-        // Legs and shoes swing from the hips.
         for (side in listOf(-1f, 1f)) {
             canvas.save()
             canvas.translate(side * 28f, -180f)
@@ -110,12 +156,9 @@ internal object PuppetArtist {
             canvas.restore()
         }
 
-        // Torso.
         fill.color = look.coat
         canvas.drawRoundRect(RectF(-62f, -345f, 62f, -165f), 36f, 36f, fill)
-        if (look.dress) {
-            canvas.drawRoundRect(RectF(-76f, -220f, 76f, -100f), 30f, 30f, fill)
-        }
+        if (look.dress) canvas.drawRoundRect(RectF(-76f, -220f, 76f, -100f), 30f, 30f, fill)
         if (look.tie != null) {
             fill.color = Color.WHITE
             canvas.drawRect(-22f, -342f, 22f, -255f, fill)
@@ -123,13 +166,9 @@ internal object PuppetArtist {
             canvas.drawRect(-7f, -342f, 7f, -262f, fill)
         }
 
-        // Arms: the speaker raises one hand and gestures.
         for (side in listOf(-1f, 1f)) {
-            val gesture = if (speaking && side > 0f) {
-                -75f + sin(seconds * 5.0).toFloat() * 22f
-            } else {
-                side * -10f + step * -side * 22f
-            }
+            val gesture = if (speaking && side > 0f) -75f + sin(seconds * 5.0).toFloat() * 22f
+                else side * -10f + step * -side * 22f
             canvas.save()
             canvas.translate(side * 60f, -315f)
             canvas.rotate(gesture)
@@ -141,14 +180,11 @@ internal object PuppetArtist {
             canvas.restore()
         }
 
-        // Head.
         canvas.save()
         canvas.translate(0f, -345f)
         if (speaking) canvas.rotate(sin(seconds * 3.0).toFloat() * 4f)
         fill.color = look.hair
-        if (look.dress) {
-            canvas.drawRoundRect(RectF(-90f, -170f, 90f, 5f), 70f, 70f, fill)
-        }
+        if (look.dress) canvas.drawRoundRect(RectF(-90f, -170f, 90f, 5f), 70f, 70f, fill)
         fill.color = look.skin
         canvas.drawRect(-18f, -30f, 18f, 8f, fill)
         canvas.drawOval(RectF(-72f, -165f, 72f, -12f), fill)
@@ -174,7 +210,6 @@ internal object PuppetArtist {
             MouthShape.WIDE -> canvas.drawOval(RectF(-28f, -66f, 28f, -28f), fill)
             else -> canvas.drawOval(RectF(-22f, -58f, 22f, -36f), fill)
         }
-        canvas.restore()
         canvas.restore()
     }
 }
