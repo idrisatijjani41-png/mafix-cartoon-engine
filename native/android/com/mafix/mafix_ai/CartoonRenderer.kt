@@ -942,9 +942,14 @@ class CartoonRenderer(private val context: Context) {
         characters.forEachIndexed { index, item ->
             val data = item as? Map<*, *> ?: emptyMap<Any, Any>()
             val speaking = isSpeaking(data, seconds)
+            val characterId = (
+                data["characterId"] ?: data["character_id"] ?: data["id"]
+            )?.toString()
+            val characterBitmap = characterId?.let { bitmaps[it] }
 
             PuppetArtist.draw(
                 canvas = canvas,
+                bitmap = characterBitmap,
                 role = data["speakerRole"]?.toString() ?: "",
                 cast = cast,
                 index = index,
