@@ -113,6 +113,8 @@ class CartoonPipelineService {
       final expectedSpeakerCount = workingAudio == null
           ? null
           : _expectedSpeakerCountFromPrompt(prompt);
+      // Original-audio diarization always receives a non-null speaker count.
+      final diarizationSpeakerCount = expectedSpeakerCount ?? 2;
 
       _progress(onProgress, 'Ana aika prompt zuwa backend...', 0.03);
 
@@ -219,7 +221,7 @@ class CartoonPipelineService {
         try {
           detectedSpeakers = await diarization.detectSpeakers(
             wavFilePath: temporaryWav.path,
-            expectedSpeakerCount: expectedSpeakerCount,
+            expectedSpeakerCount: diarizationSpeakerCount,
           );
         } catch (error) {
           throw Exception(
@@ -231,7 +233,7 @@ class CartoonPipelineService {
         // first-heard order. Extra/background voices are ignored.
         final allowedRoles = SpeakerDiarizationService.mapDetectedRanges(
           ranges: detectedSpeakers,
-          expectedSpeakerCount: expectedSpeakerCount,
+          expectedSpeakerCount: diarizationSpeakerCount,
         );
         final allowedSpeakerIds = allowedRoles.keys.toSet();
         detectedSpeakers = detectedSpeakers
@@ -269,7 +271,7 @@ class CartoonPipelineService {
           ? _makeSpeakerRoles(segments)
           : _makeDiarizedSpeakerRoles(
               detectedSpeakers ?? const [],
-              expectedSpeakerCount: expectedSpeakerCount,
+              expectedSpeakerCount: diarizationSpeakerCount,
             );
 
       if (workingAudio != null && onSpeakerAssignments != null) {
