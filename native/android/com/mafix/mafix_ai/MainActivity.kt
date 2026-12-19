@@ -234,6 +234,63 @@ class MainActivity : FlutterActivity() {
                         result.success(accepted)
                     }
 
+                    "synthesizeToFile" -> {
+                        val arguments = call.arguments as? Map<*, *>
+
+                        val text = arguments?.get("text")
+                            ?.toString()
+                            ?.trim()
+                            .orEmpty()
+
+                        val outputPath = arguments?.get("outputPath")
+                            ?.toString()
+                            .orEmpty()
+
+                        if (text.isBlank() || outputPath.isBlank()) {
+                            result.error(
+                                "INVALID_ARGUMENTS",
+                                "Dialogue text and outputPath are required.",
+                                null
+                            )
+                            return@setMethodCallHandler
+                        }
+
+                        val language =
+                            arguments["language"]?.toString() ?: "en-US"
+
+                        val speechRate =
+                            (arguments["speechRate"] as? Number)?.toFloat() ?: 0.9f
+
+                        val pitch =
+                            (arguments["pitch"] as? Number)?.toFloat() ?: 1.0f
+
+                        executor.execute {
+                            try {
+                                val audioPath = stickmanTtsBridge?.synthesizeToFile(
+                                    text = text,
+                                    outputFile = File(outputPath),
+                                    language = language,
+                                    speechRate = speechRate,
+                                    pitch = pitch
+                                ) ?: throw IllegalStateException(
+                                    "Stickman TTS is not ready."
+                                )
+
+                                mainHandler.post {
+                                    result.success(audioPath)
+                                }
+                            } catch (error: Exception) {
+                                mainHandler.post {
+                                    result.error(
+                                        "TTS_SYNTHESIS_FAILED",
+                                        error.message,
+                                        null
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     "stop" -> {
                         stickmanTtsBridge?.stop()
                         result.success(true)
@@ -244,7 +301,6 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // Dedicated Stickman video channel.
         stickmanVideoChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             stickmanVideoChannelName
