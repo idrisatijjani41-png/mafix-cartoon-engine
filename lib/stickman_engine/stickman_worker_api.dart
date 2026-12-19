@@ -45,7 +45,9 @@ class StickmanWorkerApi {
           ? decoded
           : <String, dynamic>{'data': decoded};
     } catch (_) {
-      data = <String, dynamic>{'message': response.body};
+      data = <String, dynamic>{
+        'message': response.body,
+      };
     }
 
     if (response.statusCode < 200 ||
@@ -66,66 +68,129 @@ class StickmanWorkerApi {
     return data;
   }
 
-  /// Generates a complete Stickman story and animation plan.
+  /// Generates the complete story plan from the prompt.
+  ///
+  /// Duration and character count are intentionally not sent
+  /// to the Worker. The AI must infer them from the prompt.
   Future<Map<String, dynamic>> createPlan({
     required String prompt,
-    required int durationSeconds,
-    required int characterCount,
+
+    // Retained for compatibility with existing callers.
+    // These values are deliberately not sent to the Worker.
+    int? durationSeconds,
+    int? characterCount,
+
     String style =
         'expressive 2D stickman characters with cinematic 3D environment',
   }) async {
-    if (prompt.trim().length < 8) {
+    final cleanPrompt = prompt.trim();
+
+    if (cleanPrompt.length < 8) {
       throw ArgumentError(
         'Rubuta cikakken prompt na Stickman.',
-      );
-    }
-
-    if (durationSeconds < 10 ||
-        durationSeconds > 300) {
-      throw ArgumentError.value(
-        durationSeconds,
-        'durationSeconds',
-      );
-    }
-
-    if (characterCount < 1 ||
-        characterCount > 6) {
-      throw ArgumentError.value(
-        characterCount,
-        'characterCount',
       );
     }
 
     final response = await _postJson(
       '/v1/stickman/plan',
       {
-        'prompt': prompt.trim(),
-        'duration_seconds': durationSeconds,
-        'character_count': characterCount,
+        'prompt': cleanPrompt,
         'style': style,
       },
     );
 
     final plan = response['plan'];
 
-    if (plan is! Map<String, dynamic> ||
-        plan['scenes'] is! List ||
-        plan['characters'] is! List) {
+    if (plan is! Map<String, dynamic>) {
       throw const FormatException(
-        'Worker bai dawo da cikakken Stickman plan ba.',
+        'Worker bai dawo da AI plan ba.',
       );
+    }
+
+    final characters = plan['characters'];
+    final scenes = plan['scenes'];
+
+    if (characters is! List ||
+        scenes is! List ||
+        characters.isEmpty ||
+        scenes.isEmpty) {
+      throw const FormatException(
+        'Worker bai dawo da characters da scenes cikakku ba.',
+      );
+    }
+
+    if (characters.length > 6) {
+      throw const FormatException(
+        'AI plan ya dawo da characters fiye da iyakar 6.',
+      );
+    }
+
+    if (scenes.length > 8) {
+      throw const FormatException(
+        'AI plan ya dawo da scenes fiye da iyakar 8.',
+      );
+    }
+
+    final duration = plan['duration_seconds'];
+
+    if (duration is! num ||
+        duration.toInt() < 10 ||
+        duration.toInt() > 300) {
+      throw const FormatException(
+        'AI bai dawo da ingantaccen duration_seconds ba.',
+      );
+    }
+
+    for (var i = 0; i < characters.length; i++) {
+      if (characters[i] is! Map) {
+        throw FormatException(
+          'Character ${i + 1} bai cika ba.',
+        );
+      }
+    }
+
+    for (var i = 0; i < scenes.length; i++) {
+      final scene = scenes[i];
+
+      if (scene is! Map) {
+        throw FormatException(
+          'Scene ${i + 1} bai cika ba.',
+        );
+      }
+
+      final backgroundPrompt =
+          scene['background_prompt']?.toString() ??
+          scene['location']?.toString() ??
+          scene['description']?.toString() ??
+          '';
+
+      if (backgroundPrompt.trim().isEmpty) {
+        throw FormatException(
+          'Scene ${i + 1} ba shi da background prompt.',
+        );
+      }
     }
 
     return plan;
   }
 
-  /// Generates a 3D-style background image from a prompt.
+  /// Generates a background image for a scene.
   Future<Uint8List> generateBackground(
     String prompt,
   ) async {
+    final cleanPrompt = prompt.trim();
+
+    if (cleanPrompt.isEmpty) {
+      throw ArgumentError(
+        'Background prompt ba zai zama babu komai ba.',
+      );
+    }
+
     final response = await _postJson(
       '/v1/stickman/background',
-      {'prompt': prompt},
+      {
+        'prompt': cleanPrompt,
+      },
     );
 
     final encoded = response['image_base64'];
@@ -136,7 +201,23 @@ class StickmanWorkerApi {
       );
     }
 
-    return base64Decode(encoded);
+    try {
+      final bytes = base64Decode(encoded);
+
+      if (bytes.isEmpty) {
+        throw const FormatException(
+          'Background image babu bayanai.',
+        );
+      }
+
+      return bytes;
+    } on FormatException {
+      rethrow;
+    } catch (error) {
+      throw FormatException(
+        'Ba a iya karanta background image ba: $error',
+      );
+    }
   }
 
   void close() {
