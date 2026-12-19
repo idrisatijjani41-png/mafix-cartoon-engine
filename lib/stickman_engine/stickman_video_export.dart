@@ -1,12 +1,19 @@
 
 import 'package:flutter/services.dart';
 
-/// Connects Flutter Stickman Engine to native Android MP4 encoder.
+/// Connects Flutter Stickman Engine to native Android MP4 encoder
+/// and reuses the existing Android media actions.
 class StickmanVideoExport {
   StickmanVideoExport();
 
   static const MethodChannel _channel = MethodChannel(
     'mafix/stickman_video',
+  );
+
+  // Reuse the existing native media actions.
+  // This does not change the Cartoon Engine pipeline.
+  static const MethodChannel _mediaChannel = MethodChannel(
+    'mafix/cartoon_renderer',
   );
 
   Future<String> exportMp4({
@@ -91,6 +98,54 @@ class StickmanVideoExport {
       if (onProgress != null) {
         _channel.setMethodCallHandler(null);
       }
+    }
+  }
+
+  /// Opens the generated Stickman MP4 using Android's video player.
+  Future<bool> openInPlayer(String videoPath) async {
+    final path = videoPath.trim();
+
+    if (path.isEmpty) {
+      throw ArgumentError('Ba a samu hanyar bidiyon ba.');
+    }
+
+    try {
+      final result = await _mediaChannel.invokeMethod<bool>(
+        'openInPlayer',
+        {'path': path},
+      );
+
+      return result ?? false;
+    } on PlatformException catch (error) {
+      throw StateError(
+        'An kasa buɗe bidiyon: ${error.message ?? error.code}',
+      );
+    }
+  }
+
+  /// Saves the generated Stickman MP4 into the device Downloads folder.
+  Future<String> saveToDownloads(String videoPath) async {
+    final path = videoPath.trim();
+
+    if (path.isEmpty) {
+      throw ArgumentError('Ba a samu hanyar bidiyon ba.');
+    }
+
+    try {
+      final result = await _mediaChannel.invokeMethod<String>(
+        'saveToDownloads',
+        {'path': path},
+      );
+
+      if (result == null || result.isEmpty) {
+        throw StateError('Android bai dawo da hanyar Downloads ba.');
+      }
+
+      return result;
+    } on PlatformException catch (error) {
+      throw StateError(
+        'An kasa ajiye bidiyon: ${error.message ?? error.code}',
+      );
     }
   }
 }
