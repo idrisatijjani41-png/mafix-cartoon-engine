@@ -57,9 +57,10 @@ internal object PuppetArtist {
         Color.rgb(40, 30, 25), Color.rgb(135, 88, 60))
 
     private fun lookFor(role: String, cast: String): Look = when (role) {
-        "husband" -> if (cast == "school") teacher else man
-        "wife" -> if (cast == "school") smartBoy else woman
-        else -> other
+    "husband" -> if (cast == "school") teacher else man
+    "wife" -> woman
+    "char_husband" -> if (cast == "school") smartBoy else man
+    else -> other
     }
 
     /** Position (0 = off screen, 1 = at its mark) and whether legs are moving. */
