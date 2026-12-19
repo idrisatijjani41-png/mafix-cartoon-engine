@@ -1,5 +1,7 @@
 
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -17,6 +19,50 @@ class StickmanRenderer extends StatefulWidget {
   final StickmanScene scene;
   final bool animate;
   final double progress;
+
+  /// Creates one PNG frame for MP4 export.
+  static Future<Uint8List> renderFrame({
+    required StickmanScene scene,
+    required double progress,
+    int width = 1080,
+    int height = 1920,
+  }) async {
+    if (width < 1 || height < 1) {
+      throw ArgumentError('Frame size bai dace ba.');
+    }
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final size = Size(width.toDouble(), height.toDouble());
+
+    final painter = _ScenePainter(
+      progress: progress.clamp(0.0, 1.0).toDouble(),
+      scene: scene,
+    );
+
+    painter.paint(canvas, size);
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width, height);
+
+    try {
+      final data = await image.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+
+      if (data == null) {
+        throw StateError('An kasa samar da PNG frame.');
+      }
+
+      return data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
+  }
 
   @override
   State<StickmanRenderer> createState() => _StickmanRendererState();
