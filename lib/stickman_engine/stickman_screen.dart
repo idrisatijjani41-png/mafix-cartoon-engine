@@ -10,6 +10,8 @@ import 'stickman_generation_service.dart';
 import 'stickman_worker_api.dart';
 import 'stickman_frame_generator.dart';
 import 'stickman_video_export.dart';
+import 'stickman_dialogue_engine.dart';
+import 'stickman_voice_service.dart';
 
 class StickmanScreen extends StatefulWidget {
   const StickmanScreen({
@@ -27,7 +29,11 @@ class _StickmanScreenState extends State<StickmanScreen> {
   final TextEditingController controller = TextEditingController();
 
   late final StickmanGenerationService _service;
+
   final StickmanVideoExport _videoExport = StickmanVideoExport();
+  final StickmanVoiceService _voiceService = StickmanVoiceService();
+  final StickmanDialogueEngine _dialogueEngine =
+      StickmanDialogueEngine();
 
   StickmanScene? scene;
   Map<String, dynamic>? aiPlan;
@@ -40,6 +46,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
   double exportProgress = 0;
   String status = '';
   String? exportedVideoPath;
+  String? generatedAudioPath;
 
   int duration = 30;
   int characterCount = 2;
@@ -97,6 +104,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       aiPlan = null;
       backgrounds.clear();
       exportedVideoPath = null;
+      generatedAudioPath = null;
     });
 
     try {
@@ -178,6 +186,58 @@ class _StickmanScreenState extends State<StickmanScreen> {
     }
   }
 
+  Future<String?> _generateDialogueAudio(String prompt) async {
+    final dialogue = _dialogueEngine.extract(
+      prompt,
+      characterCount: characterCount,
+    );
+
+    if (dialogue.isEmpty) {
+      generatedAudioPath = null;
+      return null;
+    }
+
+    final spokenText = dialogue
+        .map((line) => line.text)
+        .join('. ');
+
+    if (spokenText.trim().isEmpty) {
+      return null;
+    }
+
+    if (!mounted) return null;
+
+    setState(() {
+      status = 'Ana samar da muryar Stickman...';
+    });
+
+    final available = await _voiceService.isAvailable();
+
+    if (!available) {
+      throw StateError(
+        'Android Text-to-Speech bai samu ba. '
+        'Duba ko an shigar da English voice a wayarka.',
+      );
+    }
+
+    final audioPath = await _voiceService.synthesizeToFile(
+      spokenText,
+      language: 'en-US',
+      speechRate: 0.9,
+      pitch: 1.0,
+    );
+
+    if (audioPath == null) {
+      throw StateError(
+        'An kasa samar da WAV audio daga TTS.',
+      );
+    }
+
+    generatedAudioPath = audioPath;
+
+    return audioPath;
+  }
+
   Future<void> exportVideo() async {
     final prompt = controller.text.trim();
 
@@ -190,7 +250,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
       exporting = true;
       exportProgress = 0;
       exportedVideoPath = null;
-      status = 'Ana shirya Full HD 1080p frames...';
+      generatedAudioPath = null;
+      status = 'Ana shirya Full HD 1080p video...';
     });
 
     List<String> framePaths = [];
@@ -211,7 +272,16 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene = exportScene;
       });
 
-      // Important: AI backgrounds are now included in the video frames.
+      // Generate spoken dialogue when quoted speech exists.
+      final audioPath = await _generateDialogueAudio(prompt);
+
+      if (!mounted) return;
+
+      // Generate Full HD 1080x1920 animation frames.
+      setState(() {
+        status = 'Ana zana Full HD animation frames...';
+      });
+
       framePaths = await StickmanFrameGenerator.generateFrames(
         scene: exportScene,
         durationSeconds: duration,
@@ -222,7 +292,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
           setState(() {
             exportProgress = progress * 0.5;
             status =
-                'Ana zana frames... ${(progress * 100).toStringAsFixed(0)}%';
+                'Ana zana frames... '
+                '${(progress * 100).toStringAsFixed(0)}%';
           });
         },
       );
@@ -230,19 +301,23 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (!mounted) return;
 
       setState(() {
-        status = 'Ana haɗa frames zuwa Full HD MP4...';
+        status = audioPath == null
+            ? 'Ana haɗa Full HD MP4...'
+            : 'Ana haɗa video da muryar TTS...';
       });
 
       final videoPath = await _videoExport.exportMp4(
         framePaths: framePaths,
         durationSeconds: duration,
+        audioPath: audioPath,
         onProgress: (progress) {
           if (!mounted) return;
 
           setState(() {
             exportProgress = 0.5 + progress * 0.5;
             status =
-                'Ana encode MP4... ${(progress * 100).toStringAsFixed(0)}%';
+                'Ana encode MP4... '
+                '${(progress * 100).toStringAsFixed(0)}%';
           });
         },
       );
@@ -252,7 +327,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
       setState(() {
         exportedVideoPath = videoPath;
         exportProgress = 1;
-        status = 'An gama samar da MP4.';
+        status = audioPath == null
+            ? 'An gama samar da MP4 ba tare da dialogue audio ba.'
+            : 'An gama samar da MP4 tare da muryar TTS.';
       });
 
       _message('An samar da Full HD MP4.');
@@ -309,7 +386,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
               border: OutlineInputBorder(),
               labelText: 'Your story prompt',
               hintText:
-                  'Create stickmen in a school. One is teaching while the others are talking.',
+                  'Character 1: "Hello everyone!" '
+                  'Character 2: "Welcome to our school!"',
             ),
           ),
 
@@ -394,6 +472,15 @@ class _StickmanScreenState extends State<StickmanScreen> {
           if (status.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(status),
+          ],
+
+          if (generatedAudioPath != null) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'Generated dialogue audio:',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            SelectableText(generatedAudioPath!),
           ],
 
           if (exportedVideoPath != null) ...[
