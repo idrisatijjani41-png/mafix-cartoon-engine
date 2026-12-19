@@ -60,6 +60,7 @@ class StickmanFrameGenerator {
           frameIndex < frameCount;
           frameIndex++) {
         final elapsedSeconds = frameIndex / fps;
+
         final elapsedMilliseconds =
             (elapsedSeconds * 1000).round();
 
@@ -84,6 +85,7 @@ class StickmanFrameGenerator {
             aiSceneBackgrounds.containsKey(activeAiScene.index)) {
           selectedBackground =
               aiSceneBackgrounds[activeAiScene.index];
+
           selectedBackgroundKey = 100000 + activeAiScene.index;
         } else if (backgroundImages.isNotEmpty) {
           final fallbackIndex = (
@@ -93,8 +95,6 @@ class StickmanFrameGenerator {
           selectedBackground = backgroundImages[fallbackIndex];
           selectedBackgroundKey = fallbackIndex;
         }
-
-        ui.Image? frameBackground;
 
         if (selectedBackgroundKey != activeBackgroundKey) {
           activeImage?.dispose();
@@ -116,7 +116,7 @@ class StickmanFrameGenerator {
           activeBackgroundKey = selectedBackgroundKey;
         }
 
-        frameBackground = activeImage;
+        final frameBackground = activeImage;
 
         StickmanSubtitleCue? activeSubtitle;
 
@@ -137,6 +137,20 @@ class StickmanFrameGenerator {
               activeAiDialogue = cue;
               break;
             }
+          }
+        }
+
+        // Collect AI position and emotion instructions.
+        final characterPositions = <int, String>{};
+        final characterEmotions = <int, String>{};
+
+        if (activeAiScene != null) {
+          for (final actionCue in activeAiScene.actions) {
+            characterPositions[actionCue.characterIndex] =
+                actionCue.position;
+
+            characterEmotions[actionCue.characterIndex] =
+                actionCue.emotion;
           }
         }
 
@@ -183,7 +197,8 @@ class StickmanFrameGenerator {
           );
         }
 
-        final subtitleText = activeAiDialogue?.text ??
+        final subtitleText =
+            activeAiDialogue?.text ??
             activeSubtitle?.text ??
             '';
 
@@ -194,12 +209,19 @@ class StickmanFrameGenerator {
           subtitle: subtitleText,
         );
 
+        // Send all AI scene instructions to the renderer.
         final bytes = await StickmanRenderer.renderFrame(
           scene: frameScene,
           progress: animationPhase,
           backgroundImage: frameBackground,
           width: width,
           height: height,
+          characterPositions: characterPositions,
+          characterEmotions: characterEmotions,
+          camera: activeAiScene?.camera ??
+              'Static cinematic camera',
+          lighting: activeAiScene?.lighting ??
+              'Soft cinematic lighting',
         );
 
         final file = File(
