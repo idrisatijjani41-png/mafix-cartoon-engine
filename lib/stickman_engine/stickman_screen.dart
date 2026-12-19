@@ -105,6 +105,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
     Map<String, dynamic> plan,
   ) {
     final parsed = StickmanPromptParser.parse(prompt);
+
     final rawCharacters = plan['characters'];
     final aiCharacters =
         rawCharacters is List ? rawCharacters : const [];
@@ -118,11 +119,16 @@ class _StickmanScreenState extends State<StickmanScreen> {
       Color(0xffd94f9b),
     ];
 
-    final count = aiCharacters.length.clamp(1, 6).toInt();
+    final count = aiCharacters.isNotEmpty
+        ? aiCharacters.length.clamp(1, 6).toInt()
+        : parsed.characters.length.clamp(1, 6).toInt();
 
     final characters =
         List<StickmanCharacter>.generate(count, (index) {
-      final item = aiCharacters[index];
+      final item = aiCharacters.isNotEmpty
+          ? aiCharacters[index]
+          : null;
+
       final name = item is Map
           ? item['name']?.toString()
           : null;
@@ -311,6 +317,20 @@ class _StickmanScreenState extends State<StickmanScreen> {
     await exportVideo();
   }
 
+  List<StickmanSubtitleCue> _createFallbackDialogue(
+    String prompt,
+  ) {
+    final dialogue = _dialogueEngine.extract(
+      prompt,
+      characterCount: characterCount,
+    );
+
+    return _subtitleEngine.createCues(
+      dialogue,
+      totalDurationSeconds: duration,
+    );
+  }
+
   Future<List<Map<String, Object?>>> _generateDialogueAudio({
     required List<StickmanAiSceneCue> aiSceneCues,
     required List<StickmanSubtitleCue> fallbackDialogue,
@@ -384,21 +404,32 @@ class _StickmanScreenState extends State<StickmanScreen> {
         characterCount: characterCount,
       );
 
+      // Use AI dialogue when available.
+      // Otherwise use dialogue explicitly written in the prompt.
+      final hasAiDialogue = aiSceneCues.any(
+        (sceneCue) => sceneCue.dialogue.isNotEmpty,
+      );
+
+      final fallbackDialogue = hasAiDialogue
+          ? <StickmanSubtitleCue>[]
+          : _createFallbackDialogue(prompt);
+
       final audioSegments = await _generateDialogueAudio(
-        aiSceneCues: aiSceneCues,
-        fallbackDialogue: const [],
+        aiSceneCues: hasAiDialogue ? aiSceneCues : const [],
+        fallbackDialogue: fallbackDialogue,
       );
 
       if (!mounted) return;
 
       if (audioSegments.isEmpty) {
         throw StateError(
-          'Ba a samar da muryar dialogue ba. Duba muryar English ta Android.',
+          'Ba a samar da muryar dialogue ba. '
+          'Duba muryar English ta Android ko dialogue ɗin prompt.',
         );
       }
 
       setState(() {
-        status = 'Ana zana Full HD animation frames...';
+        status = 'Ana zana Full HD animation frames tare da subtitles...';
       });
 
       framePaths = await StickmanFrameGenerator.generateFrames(
@@ -407,8 +438,14 @@ class _StickmanScreenState extends State<StickmanScreen> {
         backgroundImages: List<Uint8List>.from(backgrounds),
         aiSceneBackgrounds:
             Map<int, Uint8List>.from(sceneBackgrounds),
-        aiSceneCues: aiSceneCues,
-        dialogueCues: const [],
+
+        // AI scenes provide their own dialogue subtitles.
+        aiSceneCues: hasAiDialogue ? aiSceneCues : const [],
+
+        // Prompt dialogue is rendered as subtitles when AI dialogue
+        // is unavailable. These subtitles are baked into the frames.
+        dialogueCues: fallbackDialogue,
+
         onProgress: (progress) {
           if (!mounted) return;
 
@@ -448,7 +485,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
       setState(() {
         exportedVideoPath = videoPath;
         exportProgress = 1;
-        status = 'An gama bidiyon Full HD tare da muryoyin characters.';
+        status =
+            'An gama bidiyon Full HD tare da dialogue da subtitles.';
       });
 
       _message('An samar da Full HD MP4.');
