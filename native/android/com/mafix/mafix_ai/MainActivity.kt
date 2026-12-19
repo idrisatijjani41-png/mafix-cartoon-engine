@@ -1,3 +1,4 @@
+
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
@@ -404,10 +405,31 @@ class MainActivity : FlutterActivity() {
                             (arguments["durationSeconds"] as? Number)
                                 ?.toInt() ?: 0
 
-                        // Optional WAV audio path from Flutter.
                         val audioPath =
                             arguments["audioPath"]?.toString()
                                 ?.takeIf { it.isNotBlank() }
+
+                        val audioSegments =
+                            (arguments["audioSegments"] as? List<*>)
+                                ?.mapNotNull { item ->
+                                    val segment = item as? Map<*, *>
+                                        ?: return@mapNotNull null
+
+                                    val path = segment["path"]
+                                        ?.toString()
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: return@mapNotNull null
+
+                                    val startMilliseconds =
+                                        (segment["startMilliseconds"] as? Number)
+                                            ?.toLong()
+                                            ?: return@mapNotNull null
+
+                                    StickmanAudioSegment(
+                                        path = path,
+                                        startMilliseconds = startMilliseconds
+                                    )
+                                } ?: emptyList()
 
                         if (framePaths.isEmpty()) {
                             result.error(
@@ -419,12 +441,31 @@ class MainActivity : FlutterActivity() {
                         }
 
                         executor.execute {
+                            var mixedAudioFile: File? = null
+
                             try {
+                                val finalAudioPath = if (audioSegments.isNotEmpty()) {
+                                    val mixedFile = File(
+                                        cacheDir,
+                                        "mafix_stickman_mixed_${System.currentTimeMillis()}.wav"
+                                    )
+
+                                    mixedAudioFile = mixedFile
+
+                                    StickmanAudioMixer.mixToWav(
+                                        segments = audioSegments,
+                                        durationSeconds = durationSeconds,
+                                        outputFile = mixedFile
+                                    )
+                                } else {
+                                    audioPath
+                                }
+
                                 val path =
                                     stickmanVideoRenderer?.renderFrames(
                                         framePaths = framePaths,
                                         durationSeconds = durationSeconds,
-                                        audioPath = audioPath
+                                        audioPath = finalAudioPath
                                     ) { progress ->
                                         mainHandler.post {
                                             methodChannel.invokeMethod(
@@ -447,6 +488,8 @@ class MainActivity : FlutterActivity() {
                                         null
                                     )
                                 }
+                            } finally {
+                                mixedAudioFile?.delete()
                             }
                         }
                     }
