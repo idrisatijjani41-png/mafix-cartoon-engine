@@ -35,7 +35,6 @@ class StickmanRenderer extends StatefulWidget {
     ui.Codec? codec;
     ui.Image? decodedImage;
 
-    // Use an already decoded image whenever available.
     if (backgroundImage == null &&
         backgroundBytes != null &&
         backgroundBytes.isNotEmpty) {
@@ -48,10 +47,7 @@ class StickmanRenderer extends StatefulWidget {
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final size = Size(
-      width.toDouble(),
-      height.toDouble(),
-    );
+    final size = Size(width.toDouble(), height.toDouble());
 
     ui.Picture? picture;
     ui.Image? outputImage;
@@ -66,7 +62,6 @@ class StickmanRenderer extends StatefulWidget {
       painter.paint(canvas, size);
 
       picture = recorder.endRecording();
-
       outputImage = await picture.toImage(width, height);
 
       final data = await outputImage.toByteData(
@@ -84,8 +79,6 @@ class StickmanRenderer extends StatefulWidget {
     } finally {
       outputImage?.dispose();
       picture?.dispose();
-
-      // Only dispose images created inside this method.
       decodedImage?.dispose();
       codec?.dispose();
     }
@@ -115,9 +108,7 @@ class _StickmanRendererState extends State<StickmanRenderer>
   }
 
   @override
-  void didUpdateWidget(
-    covariant StickmanRenderer oldWidget,
-  ) {
+  void didUpdateWidget(covariant StickmanRenderer oldWidget) {
     super.didUpdateWidget(oldWidget);
 
     if (widget.animate && !clock.isAnimating) {
@@ -190,7 +181,6 @@ class _ScenePainter extends CustomPainter {
     }
 
     _drawCharacters(canvas, size);
-
     _drawSubtitle(canvas, size);
   }
 
@@ -226,10 +216,7 @@ class _ScenePainter extends CustomPainter {
     );
 
     canvas.drawCircle(
-      Offset(
-        size.width * 0.82,
-        size.height * 0.16,
-      ),
+      Offset(size.width * 0.82, size.height * 0.16),
       size.width * 0.075,
       Paint()..color = const Color(0xffffd66b),
     );
@@ -283,9 +270,7 @@ class _ScenePainter extends CustomPainter {
       maxLines: 2,
     );
 
-    painter.layout(
-      maxWidth: size.width - 24,
-    );
+    painter.layout(maxWidth: size.width - 24);
 
     painter.paint(
       canvas,
@@ -303,10 +288,7 @@ class _ScenePainter extends CustomPainter {
     double t,
     double scale,
   ) {
-    final pose = StickmanAnimation.pose(
-      character.action,
-      t,
-    );
+    final pose = StickmanAnimation.pose(character.action, t);
 
     canvas.save();
 
@@ -323,8 +305,7 @@ class _ScenePainter extends CustomPainter {
       ..strokeWidth = 8
       ..strokeCap = StrokeCap.round;
 
-    final fill = Paint()
-      ..color = character.color;
+    final fill = Paint()..color = character.color;
 
     // Ground shadow.
     canvas.drawOval(
@@ -333,8 +314,7 @@ class _ScenePainter extends CustomPainter {
         width: 45,
         height: 9,
       ),
-      Paint()
-        ..color = Colors.black.withOpacity(0.14),
+      Paint()..color = Colors.black.withOpacity(0.14),
     );
 
     // Head.
@@ -359,20 +339,8 @@ class _ScenePainter extends CustomPainter {
       eye,
     );
 
-    // Smile.
-    canvas.drawArc(
-      Rect.fromCircle(
-        center: const Offset(0, -106),
-        radius: 7,
-      ),
-      0.2,
-      math.pi - 0.4,
-      false,
-      Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5,
-    );
+    // Animated mouth for talking characters.
+    _drawMouth(canvas, character.action, t);
 
     // Body and arms.
     canvas.save();
@@ -428,10 +396,48 @@ class _ScenePainter extends CustomPainter {
     canvas.restore();
   }
 
-  @override
-  bool shouldRepaint(
-    covariant _ScenePainter old,
+  void _drawMouth(
+    Canvas canvas,
+    StickmanAction action,
+    double t,
   ) {
+    if (action == StickmanAction.talk) {
+      // Smooth repeated opening and closing motion.
+      final movement = (math.sin(t * math.pi * 8).abs());
+
+      final mouthHeight = 2.5 + movement * 7;
+      final mouthWidth = 5.0 + movement * 4;
+
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: const Offset(0, -105),
+          width: mouthWidth,
+          height: mouthHeight,
+        ),
+        Paint()..color = Colors.black87,
+      );
+
+      return;
+    }
+
+    // Normal closed-mouth smile.
+    canvas.drawArc(
+      Rect.fromCircle(
+        center: const Offset(0, -106),
+        radius: 7,
+      ),
+      0.2,
+      math.pi - 0.4,
+      false,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScenePainter old) {
     return old.progress != progress ||
         old.scene != scene ||
         old.backgroundImage != backgroundImage;
