@@ -1,3 +1,4 @@
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -9,9 +10,13 @@ class StickmanRenderer extends StatefulWidget {
   const StickmanRenderer({
     super.key,
     required this.scene,
+    this.animate = true,
+    this.progress = 0,
   });
 
   final StickmanScene scene;
+  final bool animate;
+  final double progress;
 
   @override
   State<StickmanRenderer> createState() => _StickmanRendererState();
@@ -28,7 +33,22 @@ class _StickmanRendererState extends State<StickmanRenderer>
     clock = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 8),
-    )..repeat();
+    );
+
+    if (widget.animate) {
+      clock.repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant StickmanRenderer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (widget.animate && !clock.isAnimating) {
+      clock.repeat();
+    } else if (!widget.animate && clock.isAnimating) {
+      clock.stop();
+    }
   }
 
   @override
@@ -39,6 +59,16 @@ class _StickmanRendererState extends State<StickmanRenderer>
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.animate) {
+      return CustomPaint(
+        painter: _ScenePainter(
+          progress: widget.progress.clamp(0.0, 1.0).toDouble(),
+          scene: widget.scene,
+        ),
+        child: const SizedBox.expand(),
+      );
+    }
+
     return AnimatedBuilder(
       animation: clock,
       builder: (context, child) {
@@ -69,7 +99,6 @@ class _ScenePainter extends CustomPainter {
 
     final rect = Offset.zero & size;
 
-    // Background sky
     canvas.drawRect(
       rect,
       Paint()
@@ -84,7 +113,6 @@ class _ScenePainter extends CustomPainter {
         ).createShader(rect),
     );
 
-    // Ground
     final groundY = size.height * 0.78;
 
     canvas.drawRect(
@@ -97,14 +125,12 @@ class _ScenePainter extends CustomPainter {
       Paint()..color = const Color(0xff80ad68),
     );
 
-    // Sun
     canvas.drawCircle(
       Offset(size.width * 0.82, size.height * 0.16),
       size.width * 0.075,
       Paint()..color = const Color(0xffffd66b),
     );
 
-    // Characters
     final n = scene.characters.length;
 
     if (n > 0) {
@@ -115,7 +141,6 @@ class _ScenePainter extends CustomPainter {
 
       for (var i = 0; i < n; i++) {
         final x = size.width * (i + 1) / (n + 1);
-
         final phase = (progress + i * 0.13) % 1;
 
         _drawCharacter(
@@ -128,7 +153,6 @@ class _ScenePainter extends CustomPainter {
       }
     }
 
-    // Subtitle
     if (scene.subtitle.isNotEmpty) {
       final tp = TextPainter(
         text: TextSpan(
@@ -186,10 +210,8 @@ class _ScenePainter extends CustomPainter {
       ..strokeWidth = 8
       ..strokeCap = StrokeCap.round;
 
-    final fill = Paint()
-      ..color = character.color;
+    final fill = Paint()..color = character.color;
 
-    // Shadow
     canvas.drawOval(
       Rect.fromCenter(
         center: const Offset(0, 5),
@@ -199,14 +221,12 @@ class _ScenePainter extends CustomPainter {
       Paint()..color = Colors.black.withOpacity(0.14),
     );
 
-    // Head
     canvas.drawCircle(
       const Offset(0, -112),
       23,
       fill,
     );
 
-    // Eyes
     final eye = Paint()..color = Colors.white;
 
     canvas.drawCircle(
@@ -221,7 +241,6 @@ class _ScenePainter extends CustomPainter {
       eye,
     );
 
-    // Smile
     canvas.drawArc(
       Rect.fromCircle(
         center: const Offset(0, -106),
@@ -236,7 +255,6 @@ class _ScenePainter extends CustomPainter {
         ..strokeWidth = 2.5,
     );
 
-    // Body and arms
     canvas.save();
 
     canvas.translate(0, -84);
@@ -248,7 +266,6 @@ class _ScenePainter extends CustomPainter {
       stroke,
     );
 
-    // Left arm
     canvas.drawLine(
       Offset.zero,
       Offset(
@@ -258,7 +275,6 @@ class _ScenePainter extends CustomPainter {
       stroke,
     );
 
-    // Right arm
     canvas.drawLine(
       Offset.zero,
       Offset(
@@ -270,7 +286,6 @@ class _ScenePainter extends CustomPainter {
 
     canvas.restore();
 
-    // Left leg
     canvas.drawLine(
       const Offset(0, -27),
       Offset(
@@ -280,7 +295,6 @@ class _ScenePainter extends CustomPainter {
       stroke,
     );
 
-    // Right leg
     canvas.drawLine(
       const Offset(0, -27),
       Offset(
