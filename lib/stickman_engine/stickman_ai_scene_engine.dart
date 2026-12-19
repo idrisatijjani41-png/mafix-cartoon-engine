@@ -5,10 +5,19 @@ class StickmanAiActionCue {
   const StickmanAiActionCue({
     required this.characterIndex,
     required this.action,
+    this.position = '',
+    this.emotion = '',
   });
 
   final int characterIndex;
   final StickmanAction action;
+
+  /// AI position instruction, for example left, center, right,
+  /// foreground, background, near the door.
+  final String position;
+
+  /// AI emotion instruction, for example happy, sad, angry.
+  final String emotion;
 }
 
 class StickmanAiDialogueCue {
@@ -60,7 +69,9 @@ class StickmanAiSceneEngine {
     }
 
     if (characterCount < 1 || characterCount > 6) {
-      throw ArgumentError('Character count dole ya kasance 1 zuwa 6.');
+      throw ArgumentError(
+        'Character count dole ya kasance 1 zuwa 6.',
+      );
     }
 
     final rawCharacters = plan['characters'];
@@ -80,7 +91,7 @@ class StickmanAiSceneEngine {
       final character = rawCharacters[i];
       if (character is! Map) continue;
 
-      final id = character['id']?.toString().trim() ?? '';
+      final id = _readText(character['id'], '');
 
       if (id.isNotEmpty) {
         characterIndexes[id] = i;
@@ -115,16 +126,18 @@ class StickmanAiSceneEngine {
 
       final suggestedMilliseconds = suggestedSeconds * 1000;
 
+      final minimumForRemaining = remainingScenes * 1000;
+
+      final maximumCurrentDuration =
+          remainingMilliseconds - minimumForRemaining;
+
       final sceneDuration = i == scenes.length - 1
           ? remainingMilliseconds
-          : suggestedMilliseconds.clamp(
-              1000,
-              remainingMilliseconds -
-                  (remainingScenes * 1000),
-            ).toInt();
+          : suggestedMilliseconds
+              .clamp(1000, maximumCurrentDuration)
+              .toInt();
 
-      final sceneEnd =
-          elapsedMilliseconds + sceneDuration;
+      final sceneEnd = elapsedMilliseconds + sceneDuration;
 
       final actions = _parseActions(
         rawScene['characters'],
@@ -182,21 +195,32 @@ class StickmanAiSceneEngine {
       if (item is! Map) continue;
 
       final characterId =
-          item['character_id']?.toString() ?? '';
+          _readText(item['character_id'], '');
 
-      final characterIndex =
-          characterIndexes[characterId];
+      final characterIndex = characterIndexes[characterId];
 
       if (characterIndex == null) continue;
 
       final action = _mapAction(
-        item['action']?.toString() ?? '',
+        _readText(item['action'], ''),
+      );
+
+      final position = _readText(
+        item['position'],
+        '',
+      );
+
+      final emotion = _readText(
+        item['emotion'],
+        '',
       );
 
       result.add(
         StickmanAiActionCue(
           characterIndex: characterIndex,
           action: action,
+          position: position,
+          emotion: emotion,
         ),
       );
     }
@@ -214,19 +238,24 @@ class StickmanAiSceneEngine {
 
     final validLines = rawDialogue
         .whereType<Map>()
-        .where((line) =>
-            (line['text']?.toString().trim() ?? '').isNotEmpty)
+        .where(
+          (line) =>
+              _readText(line['text'], '').isNotEmpty,
+        )
         .toList();
 
     if (validLines.isEmpty) return [];
 
     final weights = validLines.map((line) {
-      final text = line['text']?.toString() ?? '';
-      return _wordWeight(text);
+      return _wordWeight(
+        _readText(line['text'], ''),
+      );
     }).toList();
 
     final totalWeight =
         weights.fold<int>(0, (sum, weight) => sum + weight);
+
+    if (totalWeight == 0) return [];
 
     final sceneDuration = sceneEnd - sceneStart;
     var elapsed = sceneStart;
@@ -237,14 +266,15 @@ class StickmanAiSceneEngine {
       final line = validLines[i];
 
       final speakerId =
-          line['speaker_id']?.toString() ?? '';
+          _readText(line['speaker_id'], '');
 
-      final speakerIndex =
-          characterIndexes[speakerId];
+      final speakerIndex = characterIndexes[speakerId];
 
       if (speakerIndex == null) continue;
 
       final remaining = sceneEnd - elapsed;
+
+      if (remaining < 1) break;
 
       final cueDuration = i == validLines.length - 1
           ? remaining
@@ -260,7 +290,7 @@ class StickmanAiSceneEngine {
       result.add(
         StickmanAiDialogueCue(
           speakerIndex: speakerIndex,
-          text: line['text'].toString().trim(),
+          text: _readText(line['text'], ''),
           startMilliseconds: elapsed,
           endMilliseconds: end,
         ),
@@ -285,6 +315,7 @@ class StickmanAiSceneEngine {
     if (action.contains('sit')) return StickmanAction.sit;
     if (action.contains('fall')) return StickmanAction.fall;
     if (action.contains('work')) return StickmanAction.work;
+
     if (action.contains('talk') ||
         action.contains('speak')) {
       return StickmanAction.talk;
@@ -300,11 +331,13 @@ class StickmanAiSceneEngine {
 
   int _readInt(dynamic value, int fallback) {
     if (value is num) return value.toInt();
+
     return int.tryParse(value?.toString() ?? '') ?? fallback;
   }
 
   String _readText(dynamic value, String fallback) {
     final text = value?.toString().trim() ?? '';
+
     return text.isEmpty ? fallback : text;
   }
 }
