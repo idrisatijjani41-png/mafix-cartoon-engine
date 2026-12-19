@@ -43,12 +43,10 @@ class StickmanRenderer extends StatefulWidget {
         backgroundBytes != null &&
         backgroundBytes.isNotEmpty) {
       codec = await ui.instantiateImageCodec(backgroundBytes);
-      final frame = await codec.getNextFrame();
-      decodedImage = frame.image;
+      decodedImage = (await codec.getNextFrame()).image;
     }
 
     final activeBackground = backgroundImage ?? decodedImage;
-
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final size = Size(width.toDouble(), height.toDouble());
@@ -68,7 +66,6 @@ class StickmanRenderer extends StatefulWidget {
       );
 
       painter.paint(canvas, size);
-
       picture = recorder.endRecording();
       outputImage = await picture.toImage(width, height);
 
@@ -104,15 +101,12 @@ class _StickmanRendererState extends State<StickmanRenderer>
   @override
   void initState() {
     super.initState();
-
     clock = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 8),
     );
 
-    if (widget.animate) {
-      clock.repeat();
-    }
+    if (widget.animate) clock.repeat();
   }
 
   @override
@@ -185,7 +179,6 @@ class _ScenePainter extends CustomPainter {
     final rect = Offset.zero & size;
 
     canvas.save();
-
     _applyCamera(canvas, size);
 
     if (backgroundImage != null) {
@@ -202,7 +195,6 @@ class _ScenePainter extends CustomPainter {
 
     _drawCharacters(canvas, size);
     _applyLighting(canvas, size);
-
     canvas.restore();
 
     _drawSubtitle(canvas, size);
@@ -210,7 +202,6 @@ class _ScenePainter extends CustomPainter {
 
   void _applyCamera(Canvas canvas, Size size) {
     final value = camera.toLowerCase();
-
     var zoom = 1.0;
 
     if (value.contains('close-up') ||
@@ -239,21 +230,18 @@ class _ScenePainter extends CustomPainter {
 
     if (value.contains('handheld') ||
         value.contains('camera shake')) {
-      panX += math.sin(progress * math.pi * 16) * size.width * 0.003;
-      panY += math.cos(progress * math.pi * 13) * size.height * 0.002;
+      panX += math.sin(progress * math.pi * 16) *
+          size.width * 0.003;
+      panY += math.cos(progress * math.pi * 13) *
+          size.height * 0.002;
     }
 
     canvas.translate(
       size.width / 2 + panX,
       size.height / 2 + panY,
     );
-
     canvas.scale(zoom);
-
-    canvas.translate(
-      -size.width / 2,
-      -size.height / 2,
-    );
+    canvas.translate(-size.width / 2, -size.height / 2);
   }
 
   void _drawDefaultBackground(
@@ -310,11 +298,8 @@ class _ScenePainter extends CustomPainter {
     for (var i = 0; i < count; i++) {
       final character = scene.characters[i];
 
-      final positionText =
-          characterPositions[character.index] ?? '';
-
       final x = _resolvePosition(
-        positionText,
+        characterPositions[character.index] ?? '',
         i,
         count,
         size,
@@ -323,18 +308,13 @@ class _ScenePainter extends CustomPainter {
 
       usedPositions[character.index] = x;
 
-      final phase = (progress + i * 0.13) % 1;
-
-      final emotion =
-          characterEmotions[character.index] ?? '';
-
       _drawCharacter(
         canvas,
         Offset(x, groundY - 3),
         character,
-        phase,
+        (progress + i * 0.13) % 1,
         scale,
-        emotion,
+        characterEmotions[character.index] ?? '',
       );
     }
   }
@@ -369,27 +349,16 @@ class _ScenePainter extends CustomPainter {
       target = center;
     }
 
-    if (target == null) {
-      target = size.width * (index + 1) / (count + 1);
-    }
+    target ??= size.width * (index + 1) / (count + 1);
 
     final occupied = usedPositions.values.toList();
 
-    if (occupied.any(
-      (x) => (x - target!).abs() < size.width * 0.13,
-    )) {
-      final alternatives = [
-        left,
-        center,
-        right,
-      ];
+    if (occupied.any((x) => (x - target!).abs() < size.width * 0.13)) {
+      final alternatives = [left, center, right];
 
       alternatives.sort(
         (a, b) => occupied
-            .fold<double>(
-              0,
-              (sum, x) => sum + (x - a).abs(),
-            )
+            .fold<double>(0, (sum, x) => sum + (x - a).abs())
             .compareTo(
               occupied.fold<double>(
                 0,
@@ -408,14 +377,8 @@ class _ScenePainter extends CustomPainter {
       }
     }
 
-    // Fallback yana tabbatar da cewa ba za a kira clamp a kan null ba.
-    final resolvedTarget = target ?? center;
-
-    return resolvedTarget
-        .clamp(
-          size.width * 0.08,
-          size.width * 0.92,
-        )
+    return (target ?? center)
+        .clamp(size.width * 0.08, size.width * 0.92)
         .toDouble();
   }
 
@@ -428,218 +391,477 @@ class _ScenePainter extends CustomPainter {
     String emotion,
   ) {
     final pose = StickmanAnimation.pose(character.action, t);
+    final skin = _skinTone(character.index);
+    final dark = _darken(character.color, 0.28);
+    final hair = _hairColor(character.name);
 
     canvas.save();
-
-    canvas.translate(
-      origin.dx,
-      origin.dy + pose.bob * scale,
-    );
-
+    canvas.translate(origin.dx, origin.dy + pose.bob * scale);
     canvas.scale(scale);
 
-    final stroke = Paint()
-      ..color = character.color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 8
-      ..strokeCap = StrokeCap.round;
-
-    final fill = Paint()..color = character.color;
-
+    // Shadow beneath the character.
     canvas.drawOval(
       Rect.fromCenter(
         center: const Offset(0, 5),
-        width: 45,
-        height: 9,
+        width: 66,
+        height: 12,
       ),
-      Paint()..color = Colors.black.withOpacity(0.14),
+      Paint()..color = Colors.black.withOpacity(0.17),
     );
 
-    canvas.drawCircle(
-      const Offset(0, -112),
-      23,
-      fill,
+    // Legs: two articulated legs with knees and shoes.
+    final leftHip = const Offset(-12, -39);
+    final rightHip = const Offset(12, -39);
+
+    final leftKnee = Offset(
+      -12 + 8 * math.sin(pose.leftLeg),
+      5 + 20 * math.cos(pose.leftLeg),
     );
 
-    _drawEyes(canvas, emotion);
-
-    _drawMouth(
-      canvas,
-      character.action,
-      emotion,
-      t,
+    final rightKnee = Offset(
+      12 + 8 * math.sin(pose.rightLeg),
+      5 + 20 * math.cos(pose.rightLeg),
     );
 
+    final leftFoot = Offset(
+      leftKnee.dx - 5 * math.sin(pose.leftLeg),
+      48 + 8 * math.cos(pose.leftLeg),
+    );
+
+    final rightFoot = Offset(
+      rightKnee.dx - 5 * math.sin(pose.rightLeg),
+      48 + 8 * math.cos(pose.rightLeg),
+    );
+
+    final legPaint = Paint()
+      ..color = dark
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    _drawLimb(canvas, leftHip, leftKnee, leftFoot, legPaint);
+    _drawLimb(canvas, rightHip, rightKnee, rightFoot, legPaint);
+
+    _drawShoe(canvas, leftFoot, dark, false);
+    _drawShoe(canvas, rightFoot, dark, true);
+
+    // Neck.
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-7, -107, 14, 19),
+        const Radius.circular(4),
+      ),
+      Paint()..color = skin,
+    );
+
+    // Torso with a proper cartoon clothing shape.
     canvas.save();
-
-    canvas.translate(0, -84);
+    canvas.translate(0, -85);
     canvas.rotate(pose.tilt);
 
-    canvas.drawLine(
-      Offset.zero,
-      const Offset(0, 57),
-      stroke,
+    final body = Path()
+      ..moveTo(-19, 0)
+      ..quadraticBezierTo(-24, 2, -24, 12)
+      ..lineTo(-21, 67)
+      ..quadraticBezierTo(0, 73, 21, 67)
+      ..lineTo(24, 12)
+      ..quadraticBezierTo(24, 2, 19, 0)
+      ..close();
+
+    canvas.drawShadow(body, Colors.black26, 3, true);
+
+    canvas.drawPath(
+      body,
+      Paint()
+        ..color = character.color
+        ..style = PaintingStyle.fill,
     );
 
-    canvas.drawLine(
-      Offset.zero,
-      Offset(
-        -36 * math.cos(pose.leftArm),
-        36 * math.sin(pose.leftArm),
-      ),
-      stroke,
+    canvas.drawPath(
+      body,
+      Paint()
+        ..color = dark
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.8,
     );
 
-    canvas.drawLine(
-      Offset.zero,
-      Offset(
-        36 * math.cos(pose.rightArm),
-        36 * math.sin(pose.rightArm),
-      ),
-      stroke,
+    // Shirt collar.
+    final collar = Path()
+      ..moveTo(-10, 1)
+      ..lineTo(0, 10)
+      ..lineTo(10, 1);
+
+    canvas.drawPath(
+      collar,
+      Paint()
+        ..color = skin
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round,
     );
+
+    // Arms with elbow joints and visible hands.
+    final shoulderLeft = const Offset(-21, 13);
+    final shoulderRight = const Offset(21, 13);
+
+    final leftAngle = pose.leftArm;
+    final rightAngle = pose.rightArm;
+
+    final leftElbow = Offset(
+      shoulderLeft.dx - 24 * math.cos(leftAngle),
+      shoulderLeft.dy + 24 * math.sin(leftAngle),
+    );
+
+    final rightElbow = Offset(
+      shoulderRight.dx + 24 * math.cos(rightAngle),
+      shoulderRight.dy + 24 * math.sin(rightAngle),
+    );
+
+    final leftHand = Offset(
+      leftElbow.dx - 23 * math.cos(leftAngle + 0.12),
+      leftElbow.dy + 23 * math.sin(leftAngle + 0.12),
+    );
+
+    final rightHand = Offset(
+      rightElbow.dx + 23 * math.cos(rightAngle + 0.12),
+      rightElbow.dy + 23 * math.sin(rightAngle + 0.12),
+    );
+
+    final armPaint = Paint()
+      ..color = skin
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    _drawArm(canvas, shoulderLeft, leftElbow, leftHand, armPaint);
+    _drawArm(canvas, shoulderRight, rightElbow, rightHand, armPaint);
+
+    _drawHand(canvas, leftHand, skin);
+    _drawHand(canvas, rightHand, skin);
 
     canvas.restore();
 
-    canvas.drawLine(
-      const Offset(0, -27),
-      Offset(
-        -27 * math.sin(pose.leftLeg),
-        51 * math.cos(pose.leftLeg),
+    // Head and face.
+    canvas.save();
+    canvas.translate(0, -127);
+
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(0, 0),
+        width: 57,
+        height: 65,
       ),
-      stroke,
+      Paint()..color = skin,
     );
 
-    canvas.drawLine(
-      const Offset(0, -27),
-      Offset(
-        27 * math.sin(pose.rightLeg),
-        51 * math.cos(pose.rightLeg),
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(0, 0),
+        width: 57,
+        height: 65,
       ),
-      stroke,
+      Paint()
+        ..color = const Color(0xff292929)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4,
     );
 
+    _drawHair(canvas, hair, character.name);
+    _drawFace(canvas, emotion, character.action, t);
+
+    canvas.restore();
     canvas.restore();
   }
 
-  void _drawEyes(Canvas canvas, String emotion) {
-    final value = emotion.toLowerCase();
+  void _drawLimb(
+    Canvas canvas,
+    Offset start,
+    Offset knee,
+    Offset end,
+    Paint paint,
+  ) {
+    canvas.drawLine(start, knee, paint);
+    canvas.drawCircle(knee, 3.2, Paint()..color = paint.color);
+    canvas.drawLine(knee, end, paint);
+  }
 
-    final eyePaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.fill;
+  void _drawArm(
+    Canvas canvas,
+    Offset shoulder,
+    Offset elbow,
+    Offset hand,
+    Paint paint,
+  ) {
+    canvas.drawLine(shoulder, elbow, paint);
+    canvas.drawCircle(elbow, 3, Paint()..color = paint.color);
+    canvas.drawLine(elbow, hand, paint);
+  }
 
-    if (value.contains('sleep') ||
-        value.contains('tired') ||
-        value.contains('closed eyes')) {
-      final closedEye = Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5;
+  void _drawHand(Canvas canvas, Offset position, Color skin) {
+    canvas.drawCircle(
+      position,
+      5.5,
+      Paint()..color = skin,
+    );
 
-      canvas.drawLine(
-        const Offset(-11, -117),
-        const Offset(-4, -117),
-        closedEye,
-      );
+    final fingerPaint = Paint()
+      ..color = skin
+      ..strokeWidth = 2.3
+      ..strokeCap = StrokeCap.round;
 
-      canvas.drawLine(
-        const Offset(4, -117),
-        const Offset(11, -117),
-        closedEye,
-      );
+    canvas.drawLine(
+      position,
+      position + const Offset(5, 3),
+      fingerPaint,
+    );
+  }
 
-      return;
+  void _drawShoe(
+    Canvas canvas,
+    Offset foot,
+    Color color,
+    bool right,
+  ) {
+    final shoeRect = Rect.fromCenter(
+      center: foot + Offset(right ? 8 : -8, 3),
+      width: 25,
+      height: 10,
+    );
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        shoeRect,
+        const Radius.circular(5),
+      ),
+      Paint()..color = color,
+    );
+  }
+
+  void _drawHair(Canvas canvas, Color color, String name) {
+    final value = name.toLowerCase();
+    final longHair = value.contains('mother') ||
+        value.contains('woman') ||
+        value.contains('female') ||
+        value.contains('girl') ||
+        value.contains('wife');
+
+    final hairPath = Path();
+
+    if (longHair) {
+      hairPath
+        ..moveTo(-27, -3)
+        ..quadraticBezierTo(-34, -43, 0, -35)
+        ..quadraticBezierTo(35, -42, 27, -2)
+        ..lineTo(26, 24)
+        ..lineTo(20, 25)
+        ..lineTo(19, 0)
+        ..quadraticBezierTo(0, -13, -19, 0)
+        ..lineTo(-20, 25)
+        ..lineTo(-26, 24)
+        ..close();
+    } else {
+      hairPath
+        ..moveTo(-27, -5)
+        ..quadraticBezierTo(-36, -40, -8, -35)
+        ..quadraticBezierTo(8, -46, 18, -31)
+        ..quadraticBezierTo(35, -30, 28, -8)
+        ..quadraticBezierTo(12, -18, -4, -15)
+        ..quadraticBezierTo(-15, -9, -27, -5)
+        ..close();
     }
 
-    canvas.drawCircle(
-      const Offset(-7, -117),
-      3,
-      eyePaint,
-    );
-
-    canvas.drawCircle(
-      const Offset(7, -117),
-      3,
-      eyePaint,
-    );
+    canvas.drawPath(hairPath, Paint()..color = color);
   }
 
-  void _drawMouth(
+  void _drawFace(
     Canvas canvas,
-    StickmanAction action,
     String emotion,
+    StickmanAction action,
     double t,
   ) {
     final value = emotion.toLowerCase();
 
-    if (action == StickmanAction.talk) {
-      final movement = math.sin(t * math.pi * 8).abs();
+    final eyeWhite = Paint()..color = Colors.white;
+    final pupil = Paint()..color = const Color(0xff171717);
+
+    final sleepy = value.contains('sleep') ||
+        value.contains('tired') ||
+        value.contains('closed eyes');
+
+    if (sleepy) {
+      final closed = Paint()
+        ..color = const Color(0xff292929)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5
+        ..strokeCap = StrokeCap.round;
+
+      canvas.drawLine(
+        const Offset(-15, -5),
+        const Offset(-5, -5),
+        closed,
+      );
+      canvas.drawLine(
+        const Offset(5, -5),
+        const Offset(15, -5),
+        closed,
+      );
+    } else {
+      canvas.drawOval(
+        const Rect.fromCenter(
+          center: Offset(-10, -5),
+          width: 12,
+          height: 16,
+        ),
+        eyeWhite,
+      );
 
       canvas.drawOval(
-        Rect.fromCenter(
-          center: const Offset(0, -105),
-          width: 5 + movement * 4,
-          height: 2.5 + movement * 7,
+        const Rect.fromCenter(
+          center: Offset(10, -5),
+          width: 12,
+          height: 16,
         ),
-        Paint()..color = Colors.black87,
+        eyeWhite,
       );
 
-      return;
+      canvas.drawCircle(const Offset(-9, -5), 3.5, pupil);
+      canvas.drawCircle(const Offset(11, -5), 3.5, pupil);
     }
 
-    if (value.contains('angry') ||
-        value.contains('serious')) {
-      canvas.drawArc(
-        Rect.fromCircle(
-          center: const Offset(0, -100),
-          radius: 7,
-        ),
-        math.pi + 0.2,
-        math.pi - 0.4,
-        false,
-        Paint()
-          ..color = Colors.white
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5,
+    // Eyebrows.
+    final brow = Paint()
+      ..color = const Color(0xff292929)
+      ..strokeWidth = 2.6
+      ..strokeCap = StrokeCap.round;
+
+    if (value.contains('angry') || value.contains('serious')) {
+      canvas.drawLine(
+        const Offset(-17, -16),
+        const Offset(-5, -12),
+        brow,
       );
-
-      return;
-    }
-
-    if (value.contains('sad') ||
-        value.contains('cry') ||
-        value.contains('afraid')) {
-      canvas.drawArc(
-        Rect.fromCircle(
-          center: const Offset(0, -99),
-          radius: 7,
-        ),
-        0.2,
-        math.pi - 0.4,
-        false,
-        Paint()
-          ..color = Colors.white
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5,
+      canvas.drawLine(
+        const Offset(5, -12),
+        const Offset(17, -16),
+        brow,
       );
-
-      return;
+    } else if (value.contains('surprise') ||
+        value.contains('shocked')) {
+      canvas.drawLine(
+        const Offset(-16, -17),
+        const Offset(-5, -18),
+        brow,
+      );
+      canvas.drawLine(
+        const Offset(5, -18),
+        const Offset(16, -17),
+        brow,
+      );
     }
 
-    canvas.drawArc(
-      Rect.fromCircle(
-        center: const Offset(0, -106),
-        radius: 7,
-      ),
-      0.2,
-      math.pi - 0.4,
-      false,
-      Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5,
+    // Nose.
+    canvas.drawCircle(
+      const Offset(0, 7),
+      1.4,
+      Paint()..color = const Color(0xff9b6c57),
     );
+
+    // Mouth changes with speech and emotion.
+    final mouth = Paint()..color = const Color(0xff241817);
+
+    if (action == StickmanAction.talk) {
+      final movement = math.sin(t * math.pi * 8).abs();
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: const Offset(0, 19),
+          width: 8 + movement * 5,
+          height: 5 + movement * 8,
+        ),
+        mouth,
+      );
+    } else if (value.contains('surprise') ||
+        value.contains('shocked') ||
+        value.contains('afraid')) {
+      canvas.drawOval(
+        const Rect.fromCenter(
+          center: Offset(0, 19),
+          width: 10,
+          height: 13,
+        ),
+        mouth,
+      );
+    } else if (value.contains('sad') ||
+        value.contains('cry')) {
+      canvas.drawArc(
+        const Rect.fromLTWH(-10, 14, 20, 12),
+        math.pi,
+        math.pi,
+        false,
+        Paint()
+          ..color = const Color(0xff292929)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5,
+      );
+    } else if (value.contains('angry')) {
+      canvas.drawLine(
+        const Offset(-8, 20),
+        const Offset(8, 20),
+        Paint()
+          ..color = const Color(0xff292929)
+          ..strokeWidth = 3
+          ..strokeCap = StrokeCap.round,
+      );
+    } else {
+      canvas.drawArc(
+        const Rect.fromLTWH(-11, 10, 22, 17),
+        0.15,
+        math.pi - 0.3,
+        false,
+        Paint()
+          ..color = const Color(0xff292929)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.6
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // Cheeks.
+    final cheek = Paint()..color = const Color(0xffed8d82).withOpacity(0.35);
+    canvas.drawCircle(const Offset(-20, 12), 4, cheek);
+    canvas.drawCircle(const Offset(20, 12), 4, cheek);
+  }
+
+  Color _skinTone(int index) {
+    const tones = [
+      Color(0xffe9b995),
+      Color(0xffd99a73),
+      Color(0xfff0c8a5),
+      Color(0xffbd805e),
+      Color(0xffe5ad87),
+      Color(0xffa96f50),
+    ];
+    return tones[index.abs() % tones.length];
+  }
+
+  Color _hairColor(String name) {
+    final value = name.toLowerCase();
+
+    if (value.contains('blonde') ||
+        value.contains('golden hair')) {
+      return const Color(0xffb88a42);
+    }
+
+    if (value.contains('brown hair')) {
+      return const Color(0xff553323);
+    }
+
+    return const Color(0xff171717);
+  }
+
+  Color _darken(Color color, double amount) {
+    return Color.lerp(color, Colors.black, amount) ?? color;
   }
 
   void _applyLighting(Canvas canvas, Size size) {
@@ -692,10 +914,7 @@ class _ScenePainter extends CustomPainter {
           fontSize: 14,
           fontWeight: FontWeight.bold,
           shadows: [
-            Shadow(
-              color: Colors.black,
-              blurRadius: 4,
-            ),
+            Shadow(color: Colors.black, blurRadius: 4),
           ],
         ),
       ),
@@ -705,7 +924,6 @@ class _ScenePainter extends CustomPainter {
     );
 
     painter.layout(maxWidth: size.width - 24);
-
     painter.paint(
       canvas,
       Offset(
