@@ -1,3 +1,4 @@
+
 import 'package:flutter/services.dart';
 
 /// Connects Flutter Stickman Engine to native Android MP4 encoder.
@@ -12,6 +13,7 @@ class StickmanVideoExport {
     required List<String> framePaths,
     required int durationSeconds,
     String? audioPath,
+    List<Map<String, Object?>> audioSegments = const [],
     void Function(double progress)? onProgress,
   }) async {
     if (framePaths.isEmpty) {
@@ -27,6 +29,22 @@ class StickmanVideoExport {
     if (audioPath != null && audioPath.trim().isEmpty) {
       audioPath = null;
     }
+
+    final validAudioSegments = audioSegments.where((segment) {
+      final path = segment['path'];
+      final start = segment['startMilliseconds'];
+
+      return path is String &&
+          path.trim().isNotEmpty &&
+          start is num &&
+          start >= 0;
+    }).map((segment) {
+      return <String, Object?>{
+        'path': (segment['path'] as String).trim(),
+        'startMilliseconds':
+            (segment['startMilliseconds'] as num).toInt(),
+      };
+    }).toList();
 
     if (onProgress != null) {
       _channel.setMethodCallHandler((call) async {
@@ -48,7 +66,9 @@ class StickmanVideoExport {
         'durationSeconds': durationSeconds,
       };
 
-      if (audioPath != null) {
+      if (validAudioSegments.isNotEmpty) {
+        arguments['audioSegments'] = validAudioSegments;
+      } else if (audioPath != null) {
         arguments['audioPath'] = audioPath;
       }
 
