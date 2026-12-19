@@ -1,4 +1,3 @@
-
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -58,6 +57,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   bool loading = false;
   bool exporting = false;
+  bool savingVideo = false;
 
   double exportProgress = 0;
   String status = '';
@@ -387,6 +387,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
     });
 
     List<String> framePaths = [];
+    List<Map<String, Object?>> audioSegments = [];
 
     try {
       final exportScene = _sceneFromPlan(
@@ -404,8 +405,6 @@ class _StickmanScreenState extends State<StickmanScreen> {
         characterCount: characterCount,
       );
 
-      // Use AI dialogue when available.
-      // Otherwise use dialogue explicitly written in the prompt.
       final hasAiDialogue = aiSceneCues.any(
         (sceneCue) => sceneCue.dialogue.isNotEmpty,
       );
@@ -414,7 +413,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
           ? <StickmanSubtitleCue>[]
           : _createFallbackDialogue(prompt);
 
-      final audioSegments = await _generateDialogueAudio(
+      audioSegments = await _generateDialogueAudio(
         aiSceneCues: hasAiDialogue ? aiSceneCues : const [],
         fallbackDialogue: fallbackDialogue,
       );
@@ -438,14 +437,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
         backgroundImages: List<Uint8List>.from(backgrounds),
         aiSceneBackgrounds:
             Map<int, Uint8List>.from(sceneBackgrounds),
-
-        // AI scenes provide their own dialogue subtitles.
         aiSceneCues: hasAiDialogue ? aiSceneCues : const [],
-
-        // Prompt dialogue is rendered as subtitles when AI dialogue
-        // is unavailable. These subtitles are baked into the frames.
         dialogueCues: fallbackDialogue,
-
         onProgress: (progress) {
           if (!mounted) return;
 
@@ -499,6 +492,20 @@ class _StickmanScreenState extends State<StickmanScreen> {
         _message('Export error: $e');
       }
     } finally {
+      if (audioSegments.isNotEmpty) {
+        try {
+          await _multiVoiceService.deleteGeneratedSegments(audioSegments);
+        } catch (e) {
+          debugPrint('Dialogue audio cleanup error: $e');
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          generatedAudioPath = null;
+        });
+      }
+
       if (framePaths.isNotEmpty) {
         try {
           await StickmanFrameGenerator.deleteFrames(framePaths);
@@ -510,6 +517,47 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (mounted) {
         setState(() {
           exporting = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _playGeneratedVideo() async {
+    final path = exportedVideoPath;
+    if (path == null || path.isEmpty || exporting || savingVideo) return;
+
+    try {
+      final opened = await _videoExport.openInPlayer(path);
+      if (!opened && mounted) {
+        _message('Ba a samu video player da zai buɗe MP4 ba.');
+      }
+    } catch (e) {
+      _message('Buɗe bidiyo ya gaza: $e');
+    }
+  }
+
+  Future<void> _saveGeneratedVideo() async {
+    final path = exportedVideoPath;
+    if (path == null || path.isEmpty || exporting || savingVideo) return;
+
+    setState(() {
+      savingVideo = true;
+    });
+
+    try {
+      final savedPath = await _videoExport.saveToDownloads(path);
+      if (mounted) {
+        _message('An ajiye bidiyon a Downloads.');
+        setState(() {
+          status = 'An ajiye bidiyon: $savedPath';
+        });
+      }
+    } catch (e) {
+      _message('Ajiye bidiyo ya gaza: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          savingVideo = false;
         });
       }
     }
@@ -593,6 +641,34 @@ class _StickmanScreenState extends State<StickmanScreen> {
           ],
 
           if (exportedVideoPath != null) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: savingVideo ? null : _playGeneratedVideo,
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Play video'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: savingVideo ? null : _saveGeneratedVideo,
+                    icon: savingVideo
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download),
+                    label: Text(
+                      savingVideo ? 'Saving...' : 'Save to Downloads',
+                    ),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 12),
             const Text(
               'MP4 output path:',
