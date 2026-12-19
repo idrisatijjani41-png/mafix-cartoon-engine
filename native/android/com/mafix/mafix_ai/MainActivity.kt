@@ -1,4 +1,3 @@
-
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
@@ -51,32 +50,50 @@ class MainActivity : FlutterActivity() {
             methodChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getAudioDuration" -> {
-                        val path = (call.arguments as? Map<*, *>)?.get("path")?.toString()
+                        val path = (call.arguments as? Map<*, *>)
+                            ?.get("path")?.toString()
 
                         if (path.isNullOrBlank()) {
-                            result.error("MISSING_PATH", "Audio file path is missing.", null)
+                            result.error(
+                                "MISSING_PATH",
+                                "Audio file path is missing.",
+                                null
+                            )
                             return@setMethodCallHandler
                         }
 
                         executor.execute {
                             try {
                                 val duration = renderer?.getAudioDuration(path)
-                                    ?: throw IllegalStateException("Renderer is not ready")
+                                    ?: throw IllegalStateException(
+                                        "Renderer is not ready"
+                                    )
 
-                                mainHandler.post { result.success(duration) }
+                                mainHandler.post {
+                                    result.success(duration)
+                                }
                             } catch (error: Exception) {
                                 mainHandler.post {
-                                    result.error("AUDIO_DURATION_FAILED", error.message, null)
+                                    result.error(
+                                        "AUDIO_DURATION_FAILED",
+                                        error.message,
+                                        null
+                                    )
                                 }
                             }
                         }
                     }
 
                     "render" -> {
-                        val arguments = call.arguments as? Map<String, Any?>
+                        val arguments =
+                            call.arguments as? Map<String, Any?>
 
                         if (arguments == null) {
-                            result.error("INVALID_ARGUMENTS", "Render arguments are missing.", null)
+                            result.error(
+                                "INVALID_ARGUMENTS",
+                                "Render arguments are missing.",
+                                null
+                            )
                             return@setMethodCallHandler
                         }
 
@@ -84,46 +101,75 @@ class MainActivity : FlutterActivity() {
                             try {
                                 val path = renderer?.render(arguments) { progress ->
                                     mainHandler.post {
-                                        methodChannel.invokeMethod("progress", progress)
+                                        methodChannel.invokeMethod(
+                                            "progress",
+                                            progress
+                                        )
                                     }
-                                } ?: throw IllegalStateException("Renderer is not ready")
+                                } ?: throw IllegalStateException(
+                                    "Renderer is not ready"
+                                )
 
-                                mainHandler.post { result.success(path) }
+                                mainHandler.post {
+                                    result.success(path)
+                                }
                             } catch (error: Exception) {
                                 mainHandler.post {
-                                    result.error("RENDER_FAILED", error.message, null)
+                                    result.error(
+                                        "RENDER_FAILED",
+                                        error.message,
+                                        null
+                                    )
                                 }
                             }
                         }
                     }
 
                     "saveToDownloads" -> {
-                        val path = (call.arguments as? Map<*, *>)?.get("path")?.toString()
+                        val path = (call.arguments as? Map<*, *>)
+                            ?.get("path")?.toString()
 
                         if (path.isNullOrBlank()) {
-                            result.error("MISSING_PATH", "Video path is missing.", null)
+                            result.error(
+                                "MISSING_PATH",
+                                "Video path is missing.",
+                                null
+                            )
                             return@setMethodCallHandler
                         }
 
                         executor.execute {
                             try {
                                 val savedPath = renderer?.saveToDownloads(path)
-                                    ?: throw IllegalStateException("Renderer is not ready")
+                                    ?: throw IllegalStateException(
+                                        "Renderer is not ready"
+                                    )
 
-                                mainHandler.post { result.success(savedPath) }
+                                mainHandler.post {
+                                    result.success(savedPath)
+                                }
                             } catch (error: Exception) {
                                 mainHandler.post {
-                                    result.error("SAVE_FAILED", error.message, null)
+                                    result.error(
+                                        "SAVE_FAILED",
+                                        error.message,
+                                        null
+                                    )
                                 }
                             }
                         }
                     }
 
                     "openInPlayer" -> {
-                        val path = (call.arguments as? Map<*, *>)?.get("path")?.toString()
+                        val path = (call.arguments as? Map<*, *>)
+                            ?.get("path")?.toString()
 
                         if (path.isNullOrBlank()) {
-                            result.error("MISSING_PATH", "Video path is missing.", null)
+                            result.error(
+                                "MISSING_PATH",
+                                "Video path is missing.",
+                                null
+                            )
                             return@setMethodCallHandler
                         }
 
@@ -133,20 +179,32 @@ class MainActivity : FlutterActivity() {
 
                                 mainHandler.post {
                                     try {
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW
+                                        ).apply {
                                             setDataAndType(uri, "video/mp4")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            addFlags(
+                                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                            )
                                         }
 
                                         startActivity(intent)
                                         result.success(true)
                                     } catch (error: Exception) {
-                                        result.error("PLAYER_FAILED", error.message, null)
+                                        result.error(
+                                            "PLAYER_FAILED",
+                                            error.message,
+                                            null
+                                        )
                                     }
                                 }
                             } catch (error: Exception) {
                                 mainHandler.post {
-                                    result.error("PLAYER_FAILED", error.message, null)
+                                    result.error(
+                                        "PLAYER_FAILED",
+                                        error.message,
+                                        null
+                                    )
                                 }
                             }
                         }
@@ -172,24 +230,36 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
 
-                val path = (call.arguments as? Map<*, *>)?.get("path")?.toString()
+                val path = (call.arguments as? Map<*, *>)
+                    ?.get("path")?.toString()
 
                 if (path.isNullOrBlank()) {
-                    result.error("MISSING_PATH", "Audio file path is missing.", null)
+                    result.error(
+                        "MISSING_PATH",
+                        "Audio file path is missing.",
+                        null
+                    )
                     return@setMethodCallHandler
                 }
 
                 executor.execute {
                     try {
-                        val wavPath = AudioFormatConverter.convertToMono16kWav(
-                            path,
-                            cacheDir
-                        )
+                        val wavPath =
+                            AudioFormatConverter.convertToMono16kWav(
+                                path,
+                                cacheDir
+                            )
 
-                        mainHandler.post { result.success(wavPath) }
+                        mainHandler.post {
+                            result.success(wavPath)
+                        }
                     } catch (error: Exception) {
                         mainHandler.post {
-                            result.error("AUDIO_CONVERSION_FAILED", error.message, null)
+                            result.error(
+                                "AUDIO_CONVERSION_FAILED",
+                                error.message,
+                                null
+                            )
                         }
                     }
                 }
@@ -203,12 +273,15 @@ class MainActivity : FlutterActivity() {
             methodChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "isAvailable" -> {
-                        result.success(stickmanTtsBridge?.isAvailable() == true)
+                        result.success(
+                            stickmanTtsBridge?.isAvailable() == true
+                        )
                     }
 
                     "speak" -> {
                         val arguments = call.arguments as? Map<*, *>
-                        val text = arguments?.get("text")?.toString()?.trim().orEmpty()
+                        val text = arguments?.get("text")
+                            ?.toString()?.trim().orEmpty()
 
                         if (text.isBlank()) {
                             result.success(false)
@@ -216,13 +289,16 @@ class MainActivity : FlutterActivity() {
                         }
 
                         val language =
-                            arguments?.get("language")?.toString() ?: "en-US"
+                            arguments?.get("language")?.toString()
+                                ?: "en-US"
 
                         val speechRate =
-                            (arguments?.get("speechRate") as? Number)?.toFloat() ?: 0.9f
+                            (arguments?.get("speechRate") as? Number)
+                                ?.toFloat() ?: 0.9f
 
                         val pitch =
-                            (arguments?.get("pitch") as? Number)?.toFloat() ?: 1.0f
+                            (arguments?.get("pitch") as? Number)
+                                ?.toFloat() ?: 1.0f
 
                         val accepted = stickmanTtsBridge?.speak(
                             text = text,
@@ -238,13 +314,10 @@ class MainActivity : FlutterActivity() {
                         val arguments = call.arguments as? Map<*, *>
 
                         val text = arguments?.get("text")
-                            ?.toString()
-                            ?.trim()
-                            .orEmpty()
+                            ?.toString()?.trim().orEmpty()
 
                         val outputPath = arguments?.get("outputPath")
-                            ?.toString()
-                            .orEmpty()
+                            ?.toString().orEmpty()
 
                         if (text.isBlank() || outputPath.isBlank()) {
                             result.error(
@@ -259,22 +332,25 @@ class MainActivity : FlutterActivity() {
                             arguments["language"]?.toString() ?: "en-US"
 
                         val speechRate =
-                            (arguments["speechRate"] as? Number)?.toFloat() ?: 0.9f
+                            (arguments["speechRate"] as? Number)
+                                ?.toFloat() ?: 0.9f
 
                         val pitch =
-                            (arguments["pitch"] as? Number)?.toFloat() ?: 1.0f
+                            (arguments["pitch"] as? Number)
+                                ?.toFloat() ?: 1.0f
 
                         executor.execute {
                             try {
-                                val audioPath = stickmanTtsBridge?.synthesizeToFile(
-                                    text = text,
-                                    outputFile = File(outputPath),
-                                    language = language,
-                                    speechRate = speechRate,
-                                    pitch = pitch
-                                ) ?: throw IllegalStateException(
-                                    "Stickman TTS is not ready."
-                                )
+                                val audioPath =
+                                    stickmanTtsBridge?.synthesizeToFile(
+                                        text = text,
+                                        outputFile = File(outputPath),
+                                        language = language,
+                                        speechRate = speechRate,
+                                        pitch = pitch
+                                    ) ?: throw IllegalStateException(
+                                        "Stickman TTS is not ready."
+                                    )
 
                                 mainHandler.post {
                                     result.success(audioPath)
@@ -319,12 +395,19 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
 
-                        val framePaths = (arguments["framePaths"] as? List<*>)
-                            ?.mapNotNull { it as? String }
-                            ?: emptyList()
+                        val framePaths =
+                            (arguments["framePaths"] as? List<*>)
+                                ?.mapNotNull { it as? String }
+                                ?: emptyList()
 
                         val durationSeconds =
-                            (arguments["durationSeconds"] as? Number)?.toInt() ?: 0
+                            (arguments["durationSeconds"] as? Number)
+                                ?.toInt() ?: 0
+
+                        // Optional WAV audio path from Flutter.
+                        val audioPath =
+                            arguments["audioPath"]?.toString()
+                                ?.takeIf { it.isNotBlank() }
 
                         if (framePaths.isEmpty()) {
                             result.error(
@@ -337,19 +420,21 @@ class MainActivity : FlutterActivity() {
 
                         executor.execute {
                             try {
-                                val path = stickmanVideoRenderer?.renderFrames(
-                                    framePaths = framePaths,
-                                    durationSeconds = durationSeconds
-                                ) { progress ->
-                                    mainHandler.post {
-                                        methodChannel.invokeMethod(
-                                            "progress",
-                                            progress
-                                        )
-                                    }
-                                } ?: throw IllegalStateException(
-                                    "Stickman video renderer is not ready"
-                                )
+                                val path =
+                                    stickmanVideoRenderer?.renderFrames(
+                                        framePaths = framePaths,
+                                        durationSeconds = durationSeconds,
+                                        audioPath = audioPath
+                                    ) { progress ->
+                                        mainHandler.post {
+                                            methodChannel.invokeMethod(
+                                                "progress",
+                                                progress
+                                            )
+                                        }
+                                    } ?: throw IllegalStateException(
+                                        "Stickman video renderer is not ready"
+                                    )
 
                                 mainHandler.post {
                                     result.success(path)
@@ -389,7 +474,10 @@ class MainActivity : FlutterActivity() {
                     MediaStore.MediaColumns.DISPLAY_NAME,
                     "MAFIX_${System.currentTimeMillis()}.mp4"
                 )
-                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                put(
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    "video/mp4"
+                )
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
                     Environment.DIRECTORY_MOVIES + "/MAFIX"
@@ -419,7 +507,13 @@ class MainActivity : FlutterActivity() {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
 
-                contentResolver.update(uri, completedValues, null, null)
+                contentResolver.update(
+                    uri,
+                    completedValues,
+                    null,
+                    null
+                )
+
                 return uri
             } catch (error: Exception) {
                 contentResolver.delete(uri, null, null)
