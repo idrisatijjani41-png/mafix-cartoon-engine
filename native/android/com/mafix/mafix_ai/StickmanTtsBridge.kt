@@ -1,4 +1,3 @@
-
 package com.mafix.mafix_ai
 
 import android.content.Context
@@ -7,74 +6,69 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 class StickmanTtsBridge(
-    context: Context,
-    private val onComplete: (String?) -> Unit
-) {
-    private var tts: TextToSpeech? = null
+    context: Context
+) : TextToSpeech.OnInitListener {
+
+    private var initialized = false
     private var ready = false
 
-    init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = tts
-                val language = engine?.setLanguage(Locale.US)
-                ready = language != null &&
-                    language != TextToSpeech.LANG_MISSING_DATA &&
-                    language != TextToSpeech.LANG_NOT_SUPPORTED
+    private val textToSpeech = TextToSpeech(
+        context.applicationContext,
+        this
+    )
 
-                engine?.setSpeechRate(1.0f)
-                engine?.setPitch(1.0f)
-
-                engine?.setOnUtteranceProgressListener(
-                    object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
-
-                        override fun onDone(utteranceId: String?) {
-                            onComplete(null)
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            onComplete("Speech generation failed")
-                        }
-
-                        override fun onError(
-                            utteranceId: String?,
-                            errorCode: Int
-                        ) {
-                            onComplete("Speech error: $errorCode")
-                        }
-                    }
-                )
-            } else {
-                ready = false
-            }
-        }
+    override fun onInit(status: Int) {
+        initialized = true
+        ready = status == TextToSpeech.SUCCESS
     }
 
-    fun isAvailable(): Boolean = ready
+    fun isAvailable(): Boolean {
+        return initialized && ready
+    }
 
-    fun speak(text: String): Boolean {
-        if (!ready || text.isBlank()) return false
+    fun speak(
+        text: String,
+        language: String = "en-US",
+        speechRate: Float = 0.9f,
+        pitch: Float = 1.0f
+    ): Boolean {
+        if (!isAvailable() || text.isBlank()) {
+            return false
+        }
 
-        val result = tts?.speak(
+        val locale = Locale.forLanguageTag(language)
+        val languageResult = textToSpeech.setLanguage(locale)
+
+        if (
+            languageResult == TextToSpeech.LANG_MISSING_DATA ||
+            languageResult == TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            return false
+        }
+
+        textToSpeech.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
+        textToSpeech.setPitch(pitch.coerceIn(0.5f, 2.0f))
+
+        return textToSpeech.speak(
             text,
             TextToSpeech.QUEUE_FLUSH,
             null,
-            "stickman_${System.currentTimeMillis()}"
-        )
-
-        return result == TextToSpeech.SUCCESS
+            "MAFIX_STICKMAN_${System.currentTimeMillis()}"
+        ) == TextToSpeech.SUCCESS
     }
 
     fun stop() {
-        tts?.stop()
+        if (initialized) {
+            textToSpeech.stop()
+        }
     }
 
     fun release() {
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
+        if (initialized) {
+            textToSpeech.stop()
+        }
+        textToSpeech.shutdown()
+        initialized = false
         ready = false
     }
 }
