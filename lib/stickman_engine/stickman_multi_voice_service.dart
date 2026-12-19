@@ -1,8 +1,6 @@
 
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
-
 import 'stickman_ai_scene_engine.dart';
 import 'stickman_subtitle_engine.dart';
 import 'stickman_voice_service.dart';
@@ -28,11 +26,15 @@ class StickmanMultiVoiceService {
     String language = 'en-US',
   }) async {
     if (characterCount < 1 || characterCount > 6) {
-      throw ArgumentError('Character count dole ya kasance 1 zuwa 6.');
+      throw ArgumentError(
+        'Character count dole ya kasance 1 zuwa 6.',
+      );
     }
 
     if (durationSeconds < 1 || durationSeconds > 300) {
-      throw ArgumentError('Duration dole ya kasance 1 zuwa 300 seconds.');
+      throw ArgumentError(
+        'Duration dole ya kasance 1 zuwa 300 seconds.',
+      );
     }
 
     final dialogue = <_DialogueItem>[];
@@ -68,70 +70,89 @@ class StickmanMultiVoiceService {
     if (dialogue.isEmpty) return [];
 
     dialogue.sort(
-      (a, b) => a.startMilliseconds.compareTo(b.startMilliseconds),
+      (a, b) => a.startMilliseconds.compareTo(
+        b.startMilliseconds,
+      ),
     );
-
-    final temporaryDirectory = await getTemporaryDirectory();
 
     final generatedSegments = <Map<String, Object?>>[];
 
-    for (var i = 0; i < dialogue.length; i++) {
-      final line = dialogue[i];
+    try {
+      for (var i = 0; i < dialogue.length; i++) {
+        final line = dialogue[i];
 
-      if (line.speakerIndex < 0 ||
-          line.speakerIndex >= characterCount) {
+        if (line.speakerIndex < 0 ||
+            line.speakerIndex >= characterCount) {
+          continue;
+        }
+
+        final voice = _voiceSettings(
+          line.speakerIndex,
+          characters,
+        );
+
+        final audioPath = await _voiceService.synthesizeToFile(
+          line.text,
+          language: language,
+          speechRate: voice.speechRate,
+          pitch: voice.pitch,
+        );
+
+        if (audioPath == null) {
+          throw StateError(
+            'An kasa samar da muryar Character '
+            '${line.speakerIndex + 1}.',
+          );
+        }
+
+        final sourceFile = File(audioPath);
+
+        if (!await sourceFile.exists() ||
+            await sourceFile.length() <= 44) {
+          throw StateError(
+            'WAV na Character ${line.speakerIndex + 1} bai cika ba.',
+          );
+        }
+
+        generatedSegments.add({
+          'path': sourceFile.path,
+          'startMilliseconds': line.startMilliseconds.clamp(
+            0,
+            durationSeconds * 1000,
+          ),
+        });
+      }
+
+      return generatedSegments;
+    } catch (_) {
+      await deleteGeneratedSegments(generatedSegments);
+      rethrow;
+    }
+  }
+
+  /// Deletes generated dialogue WAV files after native rendering finishes.
+  ///
+  /// Call this only after the native renderer has finished using them.
+  Future<void> deleteGeneratedSegments(
+    List<Map<String, Object?>> segments,
+  ) async {
+    for (final segment in segments) {
+      final path = segment['path'];
+
+      if (path is! String || path.trim().isEmpty) {
         continue;
       }
 
-      final voice = _voiceSettings(
-        line.speakerIndex,
-        characters,
-      );
+      try {
+        final file = File(path);
 
-      final outputFile = File(
-        '${temporaryDirectory.path}/'
-        'mafix_stickman_character_${line.speakerIndex}_'
-        '${DateTime.now().microsecondsSinceEpoch}_$i.wav',
-      );
-
-      final audioPath = await _voiceService.synthesizeToFile(
-        line.text,
-        language: language,
-        speechRate: voice.speechRate,
-        pitch: voice.pitch,
-      );
-
-      if (audioPath == null) {
-        throw StateError(
-          'An kasa samar da muryar Character '
-          '${line.speakerIndex + 1}.',
-        );
-      }
-
-      final sourceFile = File(audioPath);
-
-      if (!await sourceFile.exists() ||
-          await sourceFile.length() <= 44) {
-        throw StateError(
-          'WAV na Character ${line.speakerIndex + 1} bai cika ba.',
-        );
-      }
-
-      // Keep each generated WAV separate. Android mixer will position it.
-      generatedSegments.add({
-        'path': sourceFile.path,
-        'startMilliseconds': line.startMilliseconds
-            .clamp(0, durationSeconds * 1000),
-      });
-
-      // outputFile is intentionally not used: synthesizeToFile already
-      // creates a unique temporary WAV path for every utterance.
-      if (await outputFile.exists()) {
-        await outputFile.delete();
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } on FileSystemException {
+        // Continue cleaning the remaining temporary audio files.
       }
     }
-
-    return generatedSegments;
   }
 
   _VoiceSettings _voiceSettings(
@@ -144,7 +165,8 @@ class StickmanMultiVoiceService {
       final character = characters[speakerIndex];
 
       if (character is Map) {
-        voiceStyle = character['voice_style']?.toString() ?? '';
+        voiceStyle =
+            character['voice_style']?.toString() ?? '';
       }
     }
 
