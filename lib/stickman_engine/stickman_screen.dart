@@ -11,6 +11,7 @@ import 'stickman_worker_api.dart';
 import 'stickman_frame_generator.dart';
 import 'stickman_video_export.dart';
 import 'stickman_dialogue_engine.dart';
+import 'stickman_subtitle_engine.dart';
 import 'stickman_voice_service.dart';
 
 class StickmanScreen extends StatefulWidget {
@@ -32,8 +33,12 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   final StickmanVideoExport _videoExport = StickmanVideoExport();
   final StickmanVoiceService _voiceService = StickmanVoiceService();
+
   final StickmanDialogueEngine _dialogueEngine =
       StickmanDialogueEngine();
+
+  final StickmanSubtitleEngine _subtitleEngine =
+      StickmanSubtitleEngine();
 
   StickmanScene? scene;
   Map<String, dynamic>? aiPlan;
@@ -211,8 +216,6 @@ class _StickmanScreenState extends State<StickmanScreen> {
       status = 'Ana samar da muryar Stickman...';
     });
 
-    // Native Android TTS zai jira initialization dinsa.
-    // Ba sai an kira isAvailable() kafin synthesis ba.
     final audioPath = await _voiceService.synthesizeToFile(
       spokenText,
       language: 'en-US',
@@ -266,6 +269,18 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene = exportScene;
       });
 
+      // Cire dukkan maganganun da masu magana suka rubuta.
+      final dialogue = _dialogueEngine.extract(
+        prompt,
+        characterCount: characterCount,
+      );
+
+      // Rarraba lokacin subtitle da motsin bakin kowane character.
+      final dialogueCues = _subtitleEngine.createCues(
+        dialogue,
+        totalDurationSeconds: duration,
+      );
+
       final audioPath = await _generateDialogueAudio(prompt);
 
       if (!mounted) return;
@@ -278,6 +293,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene: exportScene,
         durationSeconds: duration,
         backgroundImages: List<Uint8List>.from(backgrounds),
+        dialogueCues: dialogueCues,
         onProgress: (progress) {
           if (!mounted) return;
 
