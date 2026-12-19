@@ -13,6 +13,7 @@ import 'stickman_video_export.dart';
 import 'stickman_dialogue_engine.dart';
 import 'stickman_subtitle_engine.dart';
 import 'stickman_voice_service.dart';
+import 'stickman_ai_scene_engine.dart';
 
 class StickmanScreen extends StatefulWidget {
   const StickmanScreen({
@@ -40,10 +41,18 @@ class _StickmanScreenState extends State<StickmanScreen> {
   final StickmanSubtitleEngine _subtitleEngine =
       StickmanSubtitleEngine();
 
+  final StickmanAiSceneEngine _aiSceneEngine =
+      StickmanAiSceneEngine();
+
   StickmanScene? scene;
   Map<String, dynamic>? aiPlan;
 
   final List<Uint8List> backgrounds = [];
+  final Map<int, Uint8List> sceneBackgrounds = {};
+
+  String? _aiPlanPrompt;
+  int? _aiPlanDuration;
+  int? _aiPlanCharacterCount;
 
   bool loading = false;
   bool exporting = false;
@@ -82,6 +91,13 @@ class _StickmanScreenState extends State<StickmanScreen> {
     );
   }
 
+  bool get _hasCurrentAiPlan {
+    return aiPlan != null &&
+        _aiPlanPrompt == controller.text.trim() &&
+        _aiPlanDuration == duration &&
+        _aiPlanCharacterCount == characterCount;
+  }
+
   void createPreview() {
     final prompt = controller.text.trim();
 
@@ -106,8 +122,15 @@ class _StickmanScreenState extends State<StickmanScreen> {
     setState(() {
       loading = true;
       status = 'AI yana tsara labarin Stickman...';
+
       aiPlan = null;
+      _aiPlanPrompt = null;
+      _aiPlanDuration = null;
+      _aiPlanCharacterCount = null;
+
       backgrounds.clear();
+      sceneBackgrounds.clear();
+
       exportedVideoPath = null;
       generatedAudioPath = null;
     });
@@ -123,6 +146,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
       setState(() {
         aiPlan = plan;
+        _aiPlanPrompt = prompt;
+        _aiPlanDuration = duration;
+        _aiPlanCharacterCount = characterCount;
         scene = StickmanPromptParser.parse(prompt);
         status = 'AI plan ya samu nasara.';
       });
@@ -130,7 +156,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       final rawScenes = plan['scenes'];
 
       if (rawScenes is List) {
-        final scenes = rawScenes.take(6).toList();
+        final scenes = rawScenes.take(8).toList();
 
         for (var i = 0; i < scenes.length; i++) {
           if (!mounted) return;
@@ -160,10 +186,11 @@ class _StickmanScreenState extends State<StickmanScreen> {
             if (!mounted) return;
 
             setState(() {
+              sceneBackgrounds[i] = image;
               backgrounds.add(image);
             });
           } catch (e) {
-            debugPrint('Background ${i + 1} error: $e');
+            debugPrint('Background scene $i error: $e');
           }
         }
       }
@@ -171,7 +198,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (mounted) {
         setState(() {
           status =
-              'AI ya kammala. Background ${backgrounds.length} aka samu.';
+              'AI ya kammala. '
+              '${sceneBackgrounds.length} scene backgrounds aka samu.';
         });
       }
     } catch (e) {
@@ -191,20 +219,35 @@ class _StickmanScreenState extends State<StickmanScreen> {
     }
   }
 
-  Future<String?> _generateDialogueAudio(String prompt) async {
-    final dialogue = _dialogueEngine.extract(
-      prompt,
-      characterCount: characterCount,
-    );
+  Future<String?> _generateDialogueAudio(
+    String prompt,
+    List<StickmanAiSceneCue> aiSceneCues,
+  ) async {
+    final aiDialogue = aiSceneCues
+        .expand((scene) => scene.dialogue)
+        .toList();
 
-    if (dialogue.isEmpty) {
-      generatedAudioPath = null;
-      return null;
+    String spokenText;
+
+    if (aiDialogue.isNotEmpty) {
+      spokenText = aiDialogue
+          .map((line) => line.text)
+          .join('. ');
+    } else {
+      final dialogue = _dialogueEngine.extract(
+        prompt,
+        characterCount: characterCount,
+      );
+
+      if (dialogue.isEmpty) {
+        generatedAudioPath = null;
+        return null;
+      }
+
+      spokenText = dialogue
+          .map((line) => line.text)
+          .join('. ');
     }
-
-    final spokenText = dialogue
-        .map((line) => line.text)
-        .join('. ');
 
     if (spokenText.trim().isEmpty) {
       return null;
@@ -243,6 +286,14 @@ class _StickmanScreenState extends State<StickmanScreen> {
       return;
     }
 
+    if (aiPlan != null && !_hasCurrentAiPlan) {
+      _message(
+        'Prompt, duration ko character count ya canza. '
+        'Ka sake danna Generate with AI kafin export.',
+      );
+      return;
+    }
+
     setState(() {
       exporting = true;
       exportProgress = 0;
@@ -269,19 +320,32 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene = exportScene;
       });
 
-      // Cire dukkan maganganun da masu magana suka rubuta.
+      List<StickmanAiSceneCue> aiSceneCues = [];
+
+      if (_hasCurrentAiPlan) {
+        aiSceneCues = _aiSceneEngine.parsePlan(
+          aiPlan!,
+          totalDurationSeconds: duration,
+          characterCount: characterCount,
+        );
+      }
+
       final dialogue = _dialogueEngine.extract(
         prompt,
         characterCount: characterCount,
       );
 
-      // Rarraba lokacin subtitle da motsin bakin kowane character.
-      final dialogueCues = _subtitleEngine.createCues(
-        dialogue,
-        totalDurationSeconds: duration,
-      );
+      final dialogueCues = aiSceneCues.isEmpty
+          ? _subtitleEngine.createCues(
+              dialogue,
+              totalDurationSeconds: duration,
+            )
+          : <StickmanSubtitleCue>[];
 
-      final audioPath = await _generateDialogueAudio(prompt);
+      final audioPath = await _generateDialogueAudio(
+        prompt,
+        aiSceneCues,
+      );
 
       if (!mounted) return;
 
@@ -293,6 +357,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene: exportScene,
         durationSeconds: duration,
         backgroundImages: List<Uint8List>.from(backgrounds),
+        aiSceneBackgrounds:
+            Map<int, Uint8List>.from(sceneBackgrounds),
+        aiSceneCues: aiSceneCues,
         dialogueCues: dialogueCues,
         onProgress: (progress) {
           if (!mounted) return;
@@ -390,6 +457,11 @@ class _StickmanScreenState extends State<StickmanScreen> {
             minLines: 4,
             maxLines: 8,
             maxLength: 3000,
+            onChanged: (_) {
+              if (mounted) {
+                setState(() {});
+              }
+            },
             decoration: const InputDecoration(
               border: OutlineInputBorder(),
               labelText: 'Your story prompt',
