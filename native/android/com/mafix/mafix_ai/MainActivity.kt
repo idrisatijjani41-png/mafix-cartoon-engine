@@ -478,14 +478,26 @@ class MainActivity : FlutterActivity() {
                                         "Stickman video renderer is not ready"
                                     )
 
+                                // Kada a sanar da Flutter nasara sai an
+                                // tabbatar da cewa MP4 ya kammala rubutu.
+                                val outputFile = File(path)
+
+                                check(
+                                    outputFile.isFile &&
+                                        outputFile.length() > 1024L
+                                ) {
+                                    "Export bai kammala ba: MP4 file ba ya nan ko bai cika ba."
+                                }
+
                                 mainHandler.post {
-                                    result.success(path)
+                                    result.success(outputFile.absolutePath)
                                 }
                             } catch (error: Exception) {
                                 mainHandler.post {
                                     result.error(
                                         "STICKMAN_RENDER_FAILED",
-                                        error.message,
+                                        error.message
+                                            ?: "An samu matsala wajen samar da MP4.",
                                         null
                                     )
                                 }
