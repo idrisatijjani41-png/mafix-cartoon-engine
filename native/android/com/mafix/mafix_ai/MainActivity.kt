@@ -329,15 +329,16 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
 
+                        // Nullable-safe reads: fixes Kotlin compilation errors.
                         val language =
-                            arguments["language"]?.toString() ?: "en-US"
+                            arguments?.get("language")?.toString() ?: "en-US"
 
                         val speechRate =
-                            (arguments["speechRate"] as? Number)
+                            (arguments?.get("speechRate") as? Number)
                                 ?.toFloat() ?: 0.9f
 
                         val pitch =
-                            (arguments["pitch"] as? Number)
+                            (arguments?.get("pitch") as? Number)
                                 ?.toFloat() ?: 1.0f
 
                         executor.execute {
@@ -412,7 +413,7 @@ class MainActivity : FlutterActivity() {
                         val audioSegments =
                             (arguments["audioSegments"] as? List<*>)
                                 ?.mapNotNull { item ->
-                                    val segment = item as? Map<*, *>
+                                    val segment = item as? Map<*>
                                         ?: return@mapNotNull null
 
                                     val path = segment["path"]
@@ -444,22 +445,23 @@ class MainActivity : FlutterActivity() {
                             var mixedAudioFile: File? = null
 
                             try {
-                                val finalAudioPath = if (audioSegments.isNotEmpty()) {
-                                    val mixedFile = File(
-                                        cacheDir,
-                                        "mafix_stickman_mixed_${System.currentTimeMillis()}.wav"
-                                    )
+                                val finalAudioPath =
+                                    if (audioSegments.isNotEmpty()) {
+                                        val mixedFile = File(
+                                            cacheDir,
+                                            "mafix_stickman_mixed_${System.currentTimeMillis()}.wav"
+                                        )
 
-                                    mixedAudioFile = mixedFile
+                                        mixedAudioFile = mixedFile
 
-                                    StickmanAudioMixer.mixToWav(
-                                        segments = audioSegments,
-                                        durationSeconds = durationSeconds,
-                                        outputFile = mixedFile
-                                    )
-                                } else {
-                                    audioPath
-                                }
+                                        StickmanAudioMixer.mixToWav(
+                                            segments = audioSegments,
+                                            durationSeconds = durationSeconds,
+                                            outputFile = mixedFile
+                                        )
+                                    } else {
+                                        audioPath
+                                    }
 
                                 val path =
                                     stickmanVideoRenderer?.renderFrames(
