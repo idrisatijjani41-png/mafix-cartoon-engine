@@ -12,8 +12,8 @@ import 'stickman_frame_generator.dart';
 import 'stickman_video_export.dart';
 import 'stickman_dialogue_engine.dart';
 import 'stickman_subtitle_engine.dart';
-import 'stickman_voice_service.dart';
 import 'stickman_ai_scene_engine.dart';
+import 'stickman_multi_voice_service.dart';
 
 class StickmanScreen extends StatefulWidget {
   const StickmanScreen({
@@ -33,7 +33,6 @@ class _StickmanScreenState extends State<StickmanScreen> {
   late final StickmanGenerationService _service;
 
   final StickmanVideoExport _videoExport = StickmanVideoExport();
-  final StickmanVoiceService _voiceService = StickmanVoiceService();
 
   final StickmanDialogueEngine _dialogueEngine =
       StickmanDialogueEngine();
@@ -43,6 +42,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   final StickmanAiSceneEngine _aiSceneEngine =
       StickmanAiSceneEngine();
+
+  final StickmanMultiVoiceService _multiVoiceService =
+      StickmanMultiVoiceService();
 
   StickmanScene? scene;
   Map<String, dynamic>? aiPlan;
@@ -219,63 +221,38 @@ class _StickmanScreenState extends State<StickmanScreen> {
     }
   }
 
-  Future<String?> _generateDialogueAudio(
-    String prompt,
-    List<StickmanAiSceneCue> aiSceneCues,
-  ) async {
-    final aiDialogue = aiSceneCues
-        .expand((scene) => scene.dialogue)
-        .toList();
-
-    String spokenText;
-
-    if (aiDialogue.isNotEmpty) {
-      spokenText = aiDialogue
-          .map((line) => line.text)
-          .join('. ');
-    } else {
-      final dialogue = _dialogueEngine.extract(
-        prompt,
-        characterCount: characterCount,
-      );
-
-      if (dialogue.isEmpty) {
-        generatedAudioPath = null;
-        return null;
-      }
-
-      spokenText = dialogue
-          .map((line) => line.text)
-          .join('. ');
-    }
-
-    if (spokenText.trim().isEmpty) {
-      return null;
-    }
-
-    if (!mounted) return null;
+  Future<List<Map<String, Object?>>> _generateDialogueAudio({
+    required List<StickmanAiSceneCue> aiSceneCues,
+    required List<StickmanSubtitleCue> fallbackDialogue,
+  }) async {
+    if (!mounted) return [];
 
     setState(() {
-      status = 'Ana samar da muryar Stickman...';
+      status = 'Ana samar da muryar kowane Stickman daban...';
     });
 
-    final audioPath = await _voiceService.synthesizeToFile(
-      spokenText,
+    final rawCharacters = aiPlan?['characters'];
+
+    final characters = rawCharacters is List
+        ? rawCharacters
+        : <dynamic>[];
+
+    final segments = await _multiVoiceService.generate(
+      aiSceneCues: aiSceneCues,
+      fallbackDialogue: fallbackDialogue,
+      characterCount: characterCount,
+      durationSeconds: duration,
+      characters: characters,
       language: 'en-US',
-      speechRate: 0.9,
-      pitch: 1.0,
     );
 
-    if (audioPath == null) {
-      throw StateError(
-        'An kasa samar da WAV audio. '
-        'Duba ko Android Text-to-Speech da English voice suna aiki.',
-      );
+    if (segments.isNotEmpty) {
+      generatedAudioPath = segments.first['path']?.toString();
+    } else {
+      generatedAudioPath = null;
     }
 
-    generatedAudioPath = audioPath;
-
-    return audioPath;
+    return segments;
   }
 
   Future<void> exportVideo() async {
@@ -342,9 +319,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
             )
           : <StickmanSubtitleCue>[];
 
-      final audioPath = await _generateDialogueAudio(
-        prompt,
-        aiSceneCues,
+      final audioSegments = await _generateDialogueAudio(
+        aiSceneCues: aiSceneCues,
+        fallbackDialogue: dialogueCues,
       );
 
       if (!mounted) return;
@@ -376,15 +353,15 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (!mounted) return;
 
       setState(() {
-        status = audioPath == null
+        status = audioSegments.isEmpty
             ? 'Ana haɗa Full HD MP4...'
-            : 'Ana haɗa video da muryar TTS...';
+            : 'Ana haɗa muryoyin characters da video...';
       });
 
       final videoPath = await _videoExport.exportMp4(
         framePaths: framePaths,
         durationSeconds: duration,
-        audioPath: audioPath,
+        audioSegments: audioSegments,
         onProgress: (progress) {
           if (!mounted) return;
 
@@ -402,9 +379,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
       setState(() {
         exportedVideoPath = videoPath;
         exportProgress = 1;
-        status = audioPath == null
-            ? 'An gama samar da MP4 ba tare da dialogue audio ba.'
-            : 'An gama samar da MP4 tare da muryar TTS.';
+        status = audioSegments.isEmpty
+            ? 'An gama MP4 ba tare da dialogue audio ba.'
+            : 'An gama MP4 tare da muryoyin characters.';
       });
 
       _message('An samar da Full HD MP4.');
