@@ -133,7 +133,7 @@ class MainActivity : FlutterActivity() {
                         if (path.isNullOrBlank()) {
                             result.error(
                                 "MISSING_PATH",
-                                "Video path is missing.",
+                                "Video file path is missing.",
                                 null
                             )
                             return@setMethodCallHandler
@@ -168,7 +168,7 @@ class MainActivity : FlutterActivity() {
                         if (path.isNullOrBlank()) {
                             result.error(
                                 "MISSING_PATH",
-                                "Video path is missing.",
+                                "Video file path is missing.",
                                 null
                             )
                             return@setMethodCallHandler
@@ -329,7 +329,6 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
 
-                        // Nullable-safe reads: fixes Kotlin compilation errors.
                         val language =
                             arguments?.get("language")?.toString() ?: "en-US"
 
@@ -413,7 +412,7 @@ class MainActivity : FlutterActivity() {
                         val audioSegments =
                             (arguments["audioSegments"] as? List<*>)
                                 ?.mapNotNull { item ->
-                                    val segment = item as? Map<*>
+                                    val segment = item as? Map<*, *>
                                         ?: return@mapNotNull null
 
                                     val path = segment["path"]
