@@ -24,10 +24,9 @@ class StickmanScreen extends StatefulWidget {
 }
 
 class _StickmanScreenState extends State<StickmanScreen> {
-  final controller = TextEditingController();
+  final TextEditingController controller = TextEditingController();
 
   late final StickmanGenerationService _service;
-
   final StickmanVideoExport _videoExport = StickmanVideoExport();
 
   StickmanScene? scene;
@@ -61,6 +60,14 @@ class _StickmanScreenState extends State<StickmanScreen> {
     controller.dispose();
     _service.dispose();
     super.dispose();
+  }
+
+  void _message(String message) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   void createPreview() {
@@ -151,16 +158,16 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (mounted) {
         setState(() {
           status =
-              'AI plan ya kammala. Background ${backgrounds.length} aka samu.';
+              'AI ya kammala. Background ${backgrounds.length} aka samu.';
         });
       }
     } catch (e) {
       if (mounted) {
-        _message('Generation error: $e');
-
         setState(() {
           status = 'Generation bai yi nasara ba.';
         });
+
+        _message('Generation error: $e');
       }
     } finally {
       if (mounted) {
@@ -183,7 +190,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       exporting = true;
       exportProgress = 0;
       exportedVideoPath = null;
-      status = 'Ana shirya 1080p video frames...';
+      status = 'Ana shirya Full HD 1080p frames...';
     });
 
     List<String> framePaths = [];
@@ -204,16 +211,18 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene = exportScene;
       });
 
+      // Important: AI backgrounds are now included in the video frames.
       framePaths = await StickmanFrameGenerator.generateFrames(
         scene: exportScene,
         durationSeconds: duration,
+        backgroundImages: List<Uint8List>.from(backgrounds),
         onProgress: (progress) {
           if (!mounted) return;
 
           setState(() {
             exportProgress = progress * 0.5;
-            status = 'Ana zana frames... '
-                '${(progress * 100).toStringAsFixed(0)}%';
+            status =
+                'Ana zana frames... ${(progress * 100).toStringAsFixed(0)}%';
           });
         },
       );
@@ -231,9 +240,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
           if (!mounted) return;
 
           setState(() {
-            exportProgress = 0.5 + (progress * 0.5);
-            status = 'Ana encode MP4... '
-                '${(progress * 100).toStringAsFixed(0)}%';
+            exportProgress = 0.5 + progress * 0.5;
+            status =
+                'Ana encode MP4... ${(progress * 100).toStringAsFixed(0)}%';
           });
         },
       );
@@ -272,12 +281,6 @@ class _StickmanScreenState extends State<StickmanScreen> {
     }
   }
 
-  void _message(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -288,7 +291,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
-            'Create a Stickman story',
+            'Create a Stickman Story',
             style: TextStyle(
               fontSize: 23,
               fontWeight: FontWeight.bold,
@@ -306,7 +309,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
               border: OutlineInputBorder(),
               labelText: 'Your story prompt',
               hintText:
-                  'Create 3 stickmen in a school. One is teaching while the others are talking.',
+                  'Create stickmen in a school. One is teaching while the others are talking.',
             ),
           ),
 
@@ -420,7 +423,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
             const SizedBox(height: 12),
 
             const Text(
-              'Generated 3D-style backgrounds',
+              'Generated backgrounds',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
 
@@ -446,8 +449,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
             const SizedBox(height: 20),
 
             Text(
-              '${scene!.characters.length} characters • '
-              '$duration seconds',
+              '${scene!.characters.length} characters • $duration seconds',
             ),
 
             const SizedBox(height: 8),
