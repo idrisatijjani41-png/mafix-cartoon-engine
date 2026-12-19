@@ -100,30 +100,69 @@ class _StickmanScreenState extends State<StickmanScreen> {
         _aiPlanCharacterCount == characterCount;
   }
 
-  void createPreview() {
-    final prompt = controller.text.trim();
+  StickmanScene _sceneFromPlan(
+    String prompt,
+    Map<String, dynamic> plan,
+  ) {
+    final parsed = StickmanPromptParser.parse(prompt);
+    final rawCharacters = plan['characters'];
+    final aiCharacters =
+        rawCharacters is List ? rawCharacters : const [];
 
-    if (prompt.isEmpty) {
-      _message('Rubuta prompt na labarin Stickman.');
-      return;
-    }
+    const colors = <Color>[
+      Color(0xffe64a4a),
+      Color(0xff2878d0),
+      Color(0xff24a36b),
+      Color(0xffffa629),
+      Color(0xff8755c7),
+      Color(0xffd94f9b),
+    ];
 
-    setState(() {
-      scene = StickmanPromptParser.parse(prompt);
+    final count = aiCharacters.length.clamp(1, 6).toInt();
+
+    final characters =
+        List<StickmanCharacter>.generate(count, (index) {
+      final item = aiCharacters[index];
+      final name = item is Map
+          ? item['name']?.toString()
+          : null;
+
+      final fallback = parsed.characters.isNotEmpty
+          ? parsed.characters[
+              index % parsed.characters.length
+            ]
+          : null;
+
+      return StickmanCharacter(
+        index: index,
+        color: colors[index % colors.length],
+        action: fallback?.action ?? StickmanAction.idle,
+        name: name?.trim().isNotEmpty == true
+            ? name!.trim()
+            : 'Stickman ${index + 1}',
+      );
     });
+
+    return StickmanScene(
+      prompt: prompt,
+      durationSeconds:
+          (plan['duration_seconds'] as num?)?.toInt() ?? 30,
+      characters: characters,
+      subtitle: parsed.subtitle,
+    );
   }
 
   Future<void> generateWithAI() async {
     final prompt = controller.text.trim();
 
     if (prompt.length < 8) {
-      _message('Rubuta cikakken labari.');
+      _message('Rubuta cikakken prompt na bidiyon.');
       return;
     }
 
     setState(() {
       loading = true;
-      status = 'AI yana tsara labarin Stickman...';
+      status = 'AI yana fahimtar prompt ɗinka...';
 
       aiPlan = null;
       _aiPlanPrompt = null;
@@ -144,22 +183,39 @@ class _StickmanScreenState extends State<StickmanScreen> {
         characterCount: characterCount,
       );
 
+      final detectedDuration =
+          (plan['duration_seconds'] as num?)?.toInt() ?? 30;
+
+      final rawCharacters = plan['characters'];
+
+      final detectedCount = rawCharacters is List
+          ? rawCharacters.length.clamp(1, 6).toInt()
+          : 2;
+
       if (!mounted) return;
 
       setState(() {
+        duration = detectedDuration.clamp(10, 300).toInt();
+        characterCount = detectedCount;
+
         aiPlan = plan;
         _aiPlanPrompt = prompt;
         _aiPlanDuration = duration;
         _aiPlanCharacterCount = characterCount;
-        scene = StickmanPromptParser.parse(prompt);
-        status = 'AI plan ya samu nasara.';
+
+        scene = _sceneFromPlan(prompt, plan);
+
+        status =
+            'AI ya gano tsawon bidiyo da adadin characters daga prompt.';
       });
 
       final rawScenes = plan['scenes'];
 
-      if (rawScenes is List) {
-        final scenes = rawScenes.take(8).toList();
+      final scenes = rawScenes is List
+          ? rawScenes.take(8).toList()
+          : <dynamic>[];
 
+      if (scenes.isNotEmpty) {
         for (var i = 0; i < scenes.length; i++) {
           if (!mounted) return;
 
@@ -173,7 +229,11 @@ class _StickmanScreenState extends State<StickmanScreen> {
               item['description']?.toString() ??
               '';
 
-          if (backgroundPrompt.trim().isEmpty) continue;
+          if (backgroundPrompt.trim().isEmpty) {
+            throw FormatException(
+              'Scene ${i + 1} bai samu cikakken background prompt ba.',
+            );
+          }
 
           setState(() {
             status =
@@ -192,16 +252,24 @@ class _StickmanScreenState extends State<StickmanScreen> {
               backgrounds.add(image);
             });
           } catch (e) {
-            debugPrint('Background scene $i error: $e');
+            throw StateError(
+              'An kasa samar da background na scene ${i + 1}: $e',
+            );
           }
         }
+      }
+
+      if (scenes.isEmpty ||
+          sceneBackgrounds.length != scenes.length) {
+        throw StateError(
+          'Ba a samar da dukkan scene backgrounds ba.',
+        );
       }
 
       if (mounted) {
         setState(() {
           status =
-              'AI ya kammala. '
-              '${sceneBackgrounds.length} scene backgrounds aka samu.';
+              'An samar da dukkan backgrounds ${sceneBackgrounds.length}.';
         });
       }
     } catch (e) {
@@ -221,6 +289,28 @@ class _StickmanScreenState extends State<StickmanScreen> {
     }
   }
 
+  Future<void> generateAndExport() async {
+    await generateWithAI();
+
+    if (!mounted || !_hasCurrentAiPlan) return;
+
+    final rawScenes = aiPlan?['scenes'];
+
+    final expectedBackgrounds = rawScenes is List
+        ? rawScenes.length.clamp(0, 8).toInt()
+        : 0;
+
+    if (expectedBackgrounds == 0 ||
+        sceneBackgrounds.length != expectedBackgrounds) {
+      _message(
+        'Ba a kammala samar da dukkan backgrounds ba. Ka sake gwadawa.',
+      );
+      return;
+    }
+
+    await exportVideo();
+  }
+
   Future<List<Map<String, Object?>>> _generateDialogueAudio({
     required List<StickmanAiSceneCue> aiSceneCues,
     required List<StickmanSubtitleCue> fallbackDialogue,
@@ -228,7 +318,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
     if (!mounted) return [];
 
     setState(() {
-      status = 'Ana samar da muryar kowane Stickman daban...';
+      status = 'Ana samar da muryoyin characters daban-daban...';
     });
 
     final rawCharacters = aiPlan?['characters'];
@@ -263,11 +353,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
       return;
     }
 
-    if (aiPlan != null && !_hasCurrentAiPlan) {
-      _message(
-        'Prompt, duration ko character count ya canza. '
-        'Ka sake danna Generate with AI kafin export.',
-      );
+    if (aiPlan == null || !_hasCurrentAiPlan) {
+      _message('Ka sake samar da AI plan daga prompt ɗinka.');
       return;
     }
 
@@ -282,49 +369,33 @@ class _StickmanScreenState extends State<StickmanScreen> {
     List<String> framePaths = [];
 
     try {
-      final parsedScene = StickmanPromptParser.parse(prompt);
-
-      final exportScene = StickmanScene(
-        prompt: prompt,
-        durationSeconds: duration,
-        characters: parsedScene.characters
-            .take(characterCount)
-            .toList(),
-        subtitle: parsedScene.subtitle,
+      final exportScene = _sceneFromPlan(
+        prompt,
+        aiPlan!,
       );
 
       setState(() {
         scene = exportScene;
       });
 
-      List<StickmanAiSceneCue> aiSceneCues = [];
-
-      if (_hasCurrentAiPlan) {
-        aiSceneCues = _aiSceneEngine.parsePlan(
-          aiPlan!,
-          totalDurationSeconds: duration,
-          characterCount: characterCount,
-        );
-      }
-
-      final dialogue = _dialogueEngine.extract(
-        prompt,
+      final aiSceneCues = _aiSceneEngine.parsePlan(
+        aiPlan!,
+        totalDurationSeconds: duration,
         characterCount: characterCount,
       );
 
-      final dialogueCues = aiSceneCues.isEmpty
-          ? _subtitleEngine.createCues(
-              dialogue,
-              totalDurationSeconds: duration,
-            )
-          : <StickmanSubtitleCue>[];
-
       final audioSegments = await _generateDialogueAudio(
         aiSceneCues: aiSceneCues,
-        fallbackDialogue: dialogueCues,
+        fallbackDialogue: const [],
       );
 
       if (!mounted) return;
+
+      if (audioSegments.isEmpty) {
+        throw StateError(
+          'Ba a samar da muryar dialogue ba. Duba muryar English ta Android.',
+        );
+      }
 
       setState(() {
         status = 'Ana zana Full HD animation frames...';
@@ -337,7 +408,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
         aiSceneBackgrounds:
             Map<int, Uint8List>.from(sceneBackgrounds),
         aiSceneCues: aiSceneCues,
-        dialogueCues: dialogueCues,
+        dialogueCues: const [],
         onProgress: (progress) {
           if (!mounted) return;
 
@@ -353,9 +424,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (!mounted) return;
 
       setState(() {
-        status = audioSegments.isEmpty
-            ? 'Ana haɗa Full HD MP4...'
-            : 'Ana haɗa muryoyin characters da video...';
+        status = 'Ana haɗa muryoyi da Full HD MP4...';
       });
 
       final videoPath = await _videoExport.exportMp4(
@@ -379,9 +448,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       setState(() {
         exportedVideoPath = videoPath;
         exportProgress = 1;
-        status = audioSegments.isEmpty
-            ? 'An gama MP4 ba tare da dialogue audio ba.'
-            : 'An gama MP4 tare da muryoyin characters.';
+        status = 'An gama bidiyon Full HD tare da muryoyin characters.';
       });
 
       _message('An samar da Full HD MP4.');
@@ -441,82 +508,29 @@ class _StickmanScreenState extends State<StickmanScreen> {
             },
             decoration: const InputDecoration(
               border: OutlineInputBorder(),
-              labelText: 'Your story prompt',
+              labelText: 'Complete video prompt',
               hintText:
-                  'Character 1: "Hello everyone!" '
-                  'Character 2: "Welcome to our school!"',
+                  'Create a 45-second video with three stickmen. Describe their actions, dialogue, voices and 3D locations.',
             ),
           ),
 
           const SizedBox(height: 12),
 
-          const Text('Video duration'),
-
-          DropdownButton<int>(
-            value: duration,
-            isExpanded: true,
-            items: [10, 15, 30, 45, 60, 90, 120, 180, 240, 300]
-                .map(
-                  (value) => DropdownMenuItem(
-                    value: value,
-                    child: Text('$value seconds'),
-                  ),
-                )
-                .toList(),
-            onChanged: loading || exporting
-                ? null
-                : (value) {
-                    if (value != null) {
-                      setState(() => duration = value);
-                    }
-                  },
-          ),
-
-          const SizedBox(height: 8),
-
-          const Text('Number of characters'),
-
-          DropdownButton<int>(
-            value: characterCount,
-            isExpanded: true,
-            items: List.generate(
-              6,
-              (i) => DropdownMenuItem(
-                value: i + 1,
-                child: Text('${i + 1} characters'),
-              ),
-            ),
-            onChanged: loading || exporting
-                ? null
-                : (value) {
-                    if (value != null) {
-                      setState(() => characterCount = value);
-                    }
-                  },
+          const Text(
+            'Rubuta tsawon bidiyo, adadin mutane, yadda za su yi motsi, tattaunawa, muryoyi da background a prompt ɗaya.',
+            style: TextStyle(color: Colors.white70),
           ),
 
           const SizedBox(height: 16),
 
           FilledButton.icon(
-            onPressed: loading || exporting ? null : generateWithAI,
-            icon: const Icon(Icons.auto_awesome),
-            label: const Text('Generate with AI'),
-          ),
-
-          const SizedBox(height: 8),
-
-          OutlinedButton.icon(
-            onPressed: loading || exporting ? null : createPreview,
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('Create local preview'),
-          ),
-
-          const SizedBox(height: 12),
-
-          FilledButton.icon(
-            onPressed: loading || exporting ? null : exportVideo,
+            onPressed: loading || exporting
+                ? null
+                : generateAndExport,
             icon: const Icon(Icons.movie_creation),
-            label: const Text('Create Full HD 1080p MP4'),
+            label: const Text(
+              'Generate Full HD Video from Prompt',
+            ),
           ),
 
           if (loading || exporting) ...[
