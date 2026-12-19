@@ -19,12 +19,14 @@ class StickmanVideoRenderer(
     private val context: Context
 ) {
     companion object {
-        private const val WIDTH = 720
-        private const val HEIGHT = 1280
-        private const val FPS = 24
-        private const val MIME = "video/avc"
-        private const val BITRATE = 4_000_000
-    }
+        
+private const val WIDTH = 1080
+private const val HEIGHT = 1920
+private const val FPS = 24
+private const val MIME = "video/avc"
+private const val BITRATE = 8_000_000
+
+ }
 
     fun renderFrames(
         framePaths: List<String>,
