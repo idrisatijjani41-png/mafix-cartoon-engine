@@ -1,4 +1,3 @@
-
 import 'package:flutter/services.dart';
 
 /// Connects Flutter Stickman Engine to native Android MP4 encoder.
@@ -12,6 +11,7 @@ class StickmanVideoExport {
   Future<String> exportMp4({
     required List<String> framePaths,
     required int durationSeconds,
+    String? audioPath,
     void Function(double progress)? onProgress,
   }) async {
     if (framePaths.isEmpty) {
@@ -22,6 +22,10 @@ class StickmanVideoExport {
       throw ArgumentError(
         'Duration dole ya kasance tsakanin 1 zuwa 300 seconds.',
       );
+    }
+
+    if (audioPath != null && audioPath.trim().isEmpty) {
+      audioPath = null;
     }
 
     if (onProgress != null) {
@@ -39,12 +43,18 @@ class StickmanVideoExport {
     }
 
     try {
+      final arguments = <String, dynamic>{
+        'framePaths': framePaths,
+        'durationSeconds': durationSeconds,
+      };
+
+      if (audioPath != null) {
+        arguments['audioPath'] = audioPath;
+      }
+
       final result = await _channel.invokeMethod<String>(
         'renderFrames',
-        {
-          'framePaths': framePaths,
-          'durationSeconds': durationSeconds,
-        },
+        arguments,
       );
 
       if (result == null || result.isEmpty) {
@@ -54,7 +64,8 @@ class StickmanVideoExport {
       return result;
     } on PlatformException catch (error) {
       throw StateError(
-        'Stickman MP4 export ya gaza: ${error.message ?? error.code}',
+        'Stickman MP4 export ya gaza: '
+        '${error.message ?? error.code}',
       );
     } finally {
       if (onProgress != null) {
