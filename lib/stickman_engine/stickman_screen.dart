@@ -211,15 +211,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
       status = 'Ana samar da muryar Stickman...';
     });
 
-    final available = await _voiceService.isAvailable();
-
-    if (!available) {
-      throw StateError(
-        'Android Text-to-Speech bai samu ba. '
-        'Duba ko an shigar da English voice a wayarka.',
-      );
-    }
-
+    // Native Android TTS zai jira initialization dinsa.
+    // Ba sai an kira isAvailable() kafin synthesis ba.
     final audioPath = await _voiceService.synthesizeToFile(
       spokenText,
       language: 'en-US',
@@ -229,7 +222,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
     if (audioPath == null) {
       throw StateError(
-        'An kasa samar da WAV audio daga TTS.',
+        'An kasa samar da WAV audio. '
+        'Duba ko Android Text-to-Speech da English voice suna aiki.',
       );
     }
 
@@ -272,12 +266,10 @@ class _StickmanScreenState extends State<StickmanScreen> {
         scene = exportScene;
       });
 
-      // Generate spoken dialogue when quoted speech exists.
       final audioPath = await _generateDialogueAudio(prompt);
 
       if (!mounted) return;
 
-      // Generate Full HD 1080x1920 animation frames.
       setState(() {
         status = 'Ana zana Full HD animation frames...';
       });
