@@ -976,7 +976,9 @@ class CartoonPipelineService {
     Map<String, dynamic> manifest,
     String? localScenePath,
   ) {
-    final scenes = _extractScenes(manifest);
+    final scenes = List<Map<String, dynamic>>.of(
+  _extractScenes(manifest),
+);
     if (localScenePath == null || localScenePath.isEmpty) return scenes;
 
     // Android's renderer needs a local file path, not the Worker's remote URL.
