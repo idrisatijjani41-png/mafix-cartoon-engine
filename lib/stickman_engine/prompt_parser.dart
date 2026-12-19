@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'stickman_models.dart';
 
 /// A local, rule-based starter parser. It does not call a paid or remote AI API.
