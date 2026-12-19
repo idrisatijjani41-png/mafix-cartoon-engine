@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'stickman_models.dart';
 import 'stickman_renderer.dart';
+import 'stickman_subtitle_engine.dart';
 
 class StickmanFrameGenerator {
   StickmanFrameGenerator._();
@@ -16,14 +17,11 @@ class StickmanFrameGenerator {
   static const int fps = 24;
   static const int animationCycleSeconds = 8;
 
-  /// Generates Full HD PNG frames.
-  ///
-  /// Background images are assigned to consecutive sections
-  /// of the video. Each background is decoded only once.
   static Future<List<String>> generateFrames({
     required StickmanScene scene,
     required int durationSeconds,
     List<Uint8List> backgroundImages = const [],
+    List<StickmanSubtitleCue> dialogueCues = const [],
     void Function(double progress)? onProgress,
   }) async {
     if (durationSeconds < 1 || durationSeconds > 300) {
@@ -39,7 +37,6 @@ class StickmanFrameGenerator {
     }
 
     final frameCount = durationSeconds * fps;
-
     final tempDirectory = await getTemporaryDirectory();
 
     final runDirectory = Directory(
@@ -60,6 +57,8 @@ class StickmanFrameGenerator {
           frameIndex < frameCount;
           frameIndex++) {
         final elapsedSeconds = frameIndex / fps;
+        final elapsedMilliseconds =
+            (elapsedSeconds * 1000).round();
 
         final animationPhase =
             (elapsedSeconds % animationCycleSeconds) /
@@ -93,8 +92,53 @@ class StickmanFrameGenerator {
           frameBackground = activeImage;
         }
 
+        StickmanScene frameScene = scene;
+
+        if (dialogueCues.isNotEmpty) {
+          StickmanSubtitleCue? activeCue;
+
+          for (final cue in dialogueCues) {
+            if (elapsedMilliseconds >= cue.startMilliseconds &&
+                elapsedMilliseconds < cue.endMilliseconds) {
+              activeCue = cue;
+              break;
+            }
+          }
+
+          final characters = <StickmanCharacter>[];
+
+          for (final character in scene.characters) {
+            var action = character.action;
+
+            if (action == StickmanAction.talk) {
+              action = StickmanAction.idle;
+            }
+
+            if (activeCue != null &&
+                character.index == activeCue.speakerIndex) {
+              action = StickmanAction.talk;
+            }
+
+            characters.add(
+              StickmanCharacter(
+                index: character.index,
+                color: character.color,
+                action: action,
+                name: character.name,
+              ),
+            );
+          }
+
+          frameScene = StickmanScene(
+            prompt: scene.prompt,
+            durationSeconds: scene.durationSeconds,
+            characters: characters,
+            subtitle: activeCue?.text ?? '',
+          );
+        }
+
         final bytes = await StickmanRenderer.renderFrame(
-          scene: scene,
+          scene: frameScene,
           progress: animationPhase,
           backgroundImage: frameBackground,
           width: width,
@@ -106,11 +150,7 @@ class StickmanFrameGenerator {
           '${frameIndex.toString().padLeft(6, '0')}.png',
         );
 
-        await file.writeAsBytes(
-          bytes,
-          flush: false,
-        );
-
+        await file.writeAsBytes(bytes, flush: false);
         framePaths.add(file.path);
 
         onProgress?.call(
@@ -131,7 +171,6 @@ class StickmanFrameGenerator {
     }
   }
 
-  /// Deletes the temporary frame directory after MP4 export.
   static Future<void> deleteFrames(
     List<String> framePaths,
   ) async {
@@ -141,9 +180,7 @@ class StickmanFrameGenerator {
     final runDirectory = firstFile.parent;
 
     if (await runDirectory.exists()) {
-      await runDirectory.delete(
-        recursive: true,
-      );
+      await runDirectory.delete(recursive: true);
     }
   }
 }
