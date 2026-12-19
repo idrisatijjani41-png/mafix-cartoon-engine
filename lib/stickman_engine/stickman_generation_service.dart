@@ -1,3 +1,4 @@
+
 import 'dart:typed_data';
 
 import 'stickman_story_engine.dart';
@@ -67,27 +68,45 @@ class StickmanGenerationService {
   }
 
   /// AI generation through the Cloudflare Worker.
+  ///
+  /// The prompt is the only source of story instructions.
+  /// Legacy optional arguments remain accepted for compatibility,
+  /// but are deliberately never forwarded to the Worker.
   Future<Map<String, dynamic>> generateWithAI({
     required String prompt,
-    required int durationSeconds,
-    required int characterCount,
+    int? durationSeconds,
+    int? characterCount,
   }) async {
+    final cleanPrompt = prompt.trim();
+
+    if (cleanPrompt.length < 8) {
+      throw ArgumentError(
+        'Rubuta cikakken prompt na Stickman.',
+      );
+    }
+
     final api = _requireWorker();
 
     return api.createPlan(
-      prompt: prompt,
-      durationSeconds: durationSeconds,
-      characterCount: characterCount,
+      prompt: cleanPrompt,
     );
   }
 
-  /// Creates a 3D-style background for a scene.
+  /// Creates a background image for an AI-generated scene.
   Future<Uint8List> generateBackground({
     required String prompt,
   }) async {
+    final cleanPrompt = prompt.trim();
+
+    if (cleanPrompt.isEmpty) {
+      throw ArgumentError(
+        'Background prompt ba zai zama babu komai ba.',
+      );
+    }
+
     final api = _requireWorker();
 
-    return api.generateBackground(prompt);
+    return api.generateBackground(cleanPrompt);
   }
 
   StickmanWorkerApi _requireWorker() {
