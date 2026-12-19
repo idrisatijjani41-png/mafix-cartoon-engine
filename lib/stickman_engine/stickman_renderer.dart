@@ -14,11 +14,16 @@ class StickmanRenderer extends StatefulWidget {
     required this.scene,
     this.animate = true,
     this.progress = 0,
+    this.transparentBackground = false,
   });
 
   final StickmanScene scene;
   final bool animate;
   final double progress;
+
+  /// Allows the characters to be drawn over a background
+  /// supplied by a parent Stack.
+  final bool transparentBackground;
 
   static Future<Uint8List> renderFrame({
     required StickmanScene scene,
@@ -101,12 +106,15 @@ class _StickmanRendererState extends State<StickmanRenderer>
   @override
   void initState() {
     super.initState();
+
     clock = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 8),
     );
 
-    if (widget.animate) clock.repeat();
+    if (widget.animate) {
+      clock.repeat();
+    }
   }
 
   @override
@@ -133,6 +141,7 @@ class _StickmanRendererState extends State<StickmanRenderer>
         painter: _ScenePainter(
           progress: widget.progress.clamp(0.0, 1.0).toDouble(),
           scene: widget.scene,
+          transparentBackground: widget.transparentBackground,
         ),
         child: const SizedBox.expand(),
       );
@@ -145,6 +154,7 @@ class _StickmanRendererState extends State<StickmanRenderer>
           painter: _ScenePainter(
             progress: clock.value,
             scene: widget.scene,
+            transparentBackground: widget.transparentBackground,
           ),
           child: const SizedBox.expand(),
         );
@@ -158,6 +168,7 @@ class _ScenePainter extends CustomPainter {
     required this.progress,
     required this.scene,
     this.backgroundImage,
+    this.transparentBackground = false,
     this.characterPositions = const {},
     this.characterEmotions = const {},
     this.camera = 'Static cinematic camera',
@@ -167,6 +178,7 @@ class _ScenePainter extends CustomPainter {
   final double progress;
   final StickmanScene scene;
   final ui.Image? backgroundImage;
+  final bool transparentBackground;
   final Map<int, String> characterPositions;
   final Map<int, String> characterEmotions;
   final String camera;
@@ -189,12 +201,13 @@ class _ScenePainter extends CustomPainter {
         fit: BoxFit.cover,
         filterQuality: FilterQuality.high,
       );
-    } else {
+    } else if (!transparentBackground) {
       _drawDefaultBackground(canvas, size, rect);
     }
 
     _drawCharacters(canvas, size);
     _applyLighting(canvas, size);
+
     canvas.restore();
 
     _drawSubtitle(canvas, size);
@@ -232,6 +245,7 @@ class _ScenePainter extends CustomPainter {
         value.contains('camera shake')) {
       panX += math.sin(progress * math.pi * 16) *
           size.width * 0.003;
+
       panY += math.cos(progress * math.pi * 13) *
           size.height * 0.002;
     }
@@ -240,8 +254,13 @@ class _ScenePainter extends CustomPainter {
       size.width / 2 + panX,
       size.height / 2 + panY,
     );
+
     canvas.scale(zoom);
-    canvas.translate(-size.width / 2, -size.height / 2);
+
+    canvas.translate(
+      -size.width / 2,
+      -size.height / 2,
+    );
   }
 
   void _drawDefaultBackground(
@@ -353,12 +372,17 @@ class _ScenePainter extends CustomPainter {
 
     final occupied = usedPositions.values.toList();
 
-    if (occupied.any((x) => (x - target!).abs() < size.width * 0.13)) {
+    if (occupied.any(
+      (x) => (x - target!).abs() < size.width * 0.13,
+    )) {
       final alternatives = [left, center, right];
 
       alternatives.sort(
         (a, b) => occupied
-            .fold<double>(0, (sum, x) => sum + (x - a).abs())
+            .fold<double>(
+              0,
+              (sum, x) => sum + (x - a).abs(),
+            )
             .compareTo(
               occupied.fold<double>(
                 0,
@@ -396,7 +420,12 @@ class _ScenePainter extends CustomPainter {
     final hair = _hairColor(character.name);
 
     canvas.save();
-    canvas.translate(origin.dx, origin.dy + pose.bob * scale);
+
+    canvas.translate(
+      origin.dx,
+      origin.dy + pose.bob * scale,
+    );
+
     canvas.scale(scale);
 
     canvas.drawOval(
@@ -634,6 +663,7 @@ class _ScenePainter extends CustomPainter {
 
   void _drawHair(Canvas canvas, Color color, String name) {
     final value = name.toLowerCase();
+
     final longHair = value.contains('mother') ||
         value.contains('woman') ||
         value.contains('female') ||
@@ -695,6 +725,7 @@ class _ScenePainter extends CustomPainter {
         const Offset(-5, -5),
         closed,
       );
+
       canvas.drawLine(
         const Offset(5, -5),
         const Offset(15, -5),
@@ -734,6 +765,7 @@ class _ScenePainter extends CustomPainter {
         const Offset(-5, -12),
         brow,
       );
+
       canvas.drawLine(
         const Offset(5, -12),
         const Offset(17, -16),
@@ -746,6 +778,7 @@ class _ScenePainter extends CustomPainter {
         const Offset(-5, -18),
         brow,
       );
+
       canvas.drawLine(
         const Offset(5, -18),
         const Offset(16, -17),
@@ -763,6 +796,7 @@ class _ScenePainter extends CustomPainter {
 
     if (action == StickmanAction.talk) {
       final movement = math.sin(t * math.pi * 8).abs();
+
       canvas.drawOval(
         Rect.fromCenter(
           center: const Offset(0, 19),
@@ -819,6 +853,7 @@ class _ScenePainter extends CustomPainter {
 
     final cheek =
         Paint()..color = const Color(0xffed8d82).withOpacity(0.35);
+
     canvas.drawCircle(const Offset(-20, 12), 4, cheek);
     canvas.drawCircle(const Offset(20, 12), 4, cheek);
   }
@@ -832,6 +867,7 @@ class _ScenePainter extends CustomPainter {
       Color(0xffe5ad87),
       Color(0xffa96f50),
     ];
+
     return tones[index.abs() % tones.length];
   }
 
@@ -904,7 +940,10 @@ class _ScenePainter extends CustomPainter {
           fontSize: 14,
           fontWeight: FontWeight.bold,
           shadows: [
-            Shadow(color: Colors.black, blurRadius: 4),
+            Shadow(
+              color: Colors.black,
+              blurRadius: 4,
+            ),
           ],
         ),
       ),
@@ -914,6 +953,7 @@ class _ScenePainter extends CustomPainter {
     );
 
     painter.layout(maxWidth: size.width - 24);
+
     painter.paint(
       canvas,
       Offset(
@@ -928,6 +968,7 @@ class _ScenePainter extends CustomPainter {
     return old.progress != progress ||
         old.scene != scene ||
         old.backgroundImage != backgroundImage ||
+        old.transparentBackground != transparentBackground ||
         old.camera != camera ||
         old.lighting != lighting ||
         old.characterPositions != characterPositions ||
