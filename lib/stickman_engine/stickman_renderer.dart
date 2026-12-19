@@ -24,6 +24,7 @@ class StickmanRenderer extends StatefulWidget {
     required StickmanScene scene,
     required double progress,
     Uint8List? backgroundBytes,
+    ui.Image? backgroundImage,
     int width = 1080,
     int height = 1920,
   }) async {
@@ -31,56 +32,68 @@ class StickmanRenderer extends StatefulWidget {
       throw ArgumentError('Frame size bai dace ba.');
     }
 
-    ui.Image? backgroundImage;
     ui.Codec? codec;
+    ui.Image? decodedImage;
 
-    if (backgroundBytes != null && backgroundBytes.isNotEmpty) {
+    // Use an already decoded image whenever available.
+    if (backgroundImage == null &&
+        backgroundBytes != null &&
+        backgroundBytes.isNotEmpty) {
       codec = await ui.instantiateImageCodec(backgroundBytes);
       final frame = await codec.getNextFrame();
-      backgroundImage = frame.image;
+      decodedImage = frame.image;
     }
+
+    final activeBackground = backgroundImage ?? decodedImage;
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final size = Size(width.toDouble(), height.toDouble());
-
-    final painter = _ScenePainter(
-      progress: progress.clamp(0.0, 1.0).toDouble(),
-      scene: scene,
-      backgroundImage: backgroundImage,
+    final size = Size(
+      width.toDouble(),
+      height.toDouble(),
     );
 
+    ui.Picture? picture;
+    ui.Image? outputImage;
+
     try {
+      final painter = _ScenePainter(
+        progress: progress.clamp(0.0, 1.0).toDouble(),
+        scene: scene,
+        backgroundImage: activeBackground,
+      );
+
       painter.paint(canvas, size);
 
-      final picture = recorder.endRecording();
-      final image = await picture.toImage(width, height);
+      picture = recorder.endRecording();
 
-      try {
-        final data = await image.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
+      outputImage = await picture.toImage(width, height);
 
-        if (data == null) {
-          throw StateError('An kasa samar da PNG frame.');
-        }
+      final data = await outputImage.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
 
-        return data.buffer.asUint8List(
-          data.offsetInBytes,
-          data.lengthInBytes,
-        );
-      } finally {
-        image.dispose();
-        picture.dispose();
+      if (data == null) {
+        throw StateError('An kasa samar da PNG frame.');
       }
+
+      return data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
     } finally {
-      backgroundImage?.dispose();
+      outputImage?.dispose();
+      picture?.dispose();
+
+      // Only dispose images created inside this method.
+      decodedImage?.dispose();
       codec?.dispose();
     }
   }
 
   @override
-  State<StickmanRenderer> createState() => _StickmanRendererState();
+  State<StickmanRenderer> createState() =>
+      _StickmanRendererState();
 }
 
 class _StickmanRendererState extends State<StickmanRenderer>
@@ -102,7 +115,9 @@ class _StickmanRendererState extends State<StickmanRenderer>
   }
 
   @override
-  void didUpdateWidget(covariant StickmanRenderer oldWidget) {
+  void didUpdateWidget(
+    covariant StickmanRenderer oldWidget,
+  ) {
     super.didUpdateWidget(oldWidget);
 
     if (widget.animate && !clock.isAnimating) {
@@ -171,93 +186,114 @@ class _ScenePainter extends CustomPainter {
         filterQuality: FilterQuality.high,
       );
     } else {
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..shader = const LinearGradient(
-            colors: [
-              Color(0xff9bd5ff),
-              Color(0xffeaf5ff),
-              Color(0xfff4dfbd),
-            ],
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-          ).createShader(rect),
-      );
-
-      final groundY = size.height * 0.78;
-
-      canvas.drawRect(
-        Rect.fromLTWH(
-          0,
-          groundY,
-          size.width,
-          size.height - groundY,
-        ),
-        Paint()..color = const Color(0xff80ad68),
-      );
-
-      canvas.drawCircle(
-        Offset(size.width * 0.82, size.height * 0.16),
-        size.width * 0.075,
-        Paint()..color = const Color(0xffffd66b),
-      );
+      _drawDefaultBackground(canvas, size, rect);
     }
+
+    _drawCharacters(canvas, size);
+
+    _drawSubtitle(canvas, size);
+  }
+
+  void _drawDefaultBackground(
+    Canvas canvas,
+    Size size,
+    Rect rect,
+  ) {
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [
+            Color(0xff9bd5ff),
+            Color(0xffeaf5ff),
+            Color(0xfff4dfbd),
+          ],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ).createShader(rect),
+    );
 
     final groundY = size.height * 0.78;
-    final n = scene.characters.length;
 
-    if (n > 0) {
-      final scale = math.min(
-        size.width / (n * 150.0),
-        size.height / 300,
-      ).clamp(0.48, 1.0).toDouble();
+    canvas.drawRect(
+      Rect.fromLTWH(
+        0,
+        groundY,
+        size.width,
+        size.height - groundY,
+      ),
+      Paint()..color = const Color(0xff80ad68),
+    );
 
-      for (var i = 0; i < n; i++) {
-        final x = size.width * (i + 1) / (n + 1);
-        final phase = (progress + i * 0.13) % 1;
+    canvas.drawCircle(
+      Offset(
+        size.width * 0.82,
+        size.height * 0.16,
+      ),
+      size.width * 0.075,
+      Paint()..color = const Color(0xffffd66b),
+    );
+  }
 
-        _drawCharacter(
-          canvas,
-          Offset(x, groundY - 3),
-          scene.characters[i],
-          phase,
-          scale,
-        );
-      }
-    }
+  void _drawCharacters(Canvas canvas, Size size) {
+    final groundY = size.height * 0.78;
+    final count = scene.characters.length;
 
-    if (scene.subtitle.isNotEmpty) {
-      final tp = TextPainter(
-        text: TextSpan(
-          text: scene.subtitle,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-            shadows: [
-              Shadow(
-                color: Colors.black,
-                blurRadius: 4,
-              ),
-            ],
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-        textAlign: TextAlign.center,
-        maxLines: 2,
-      );
+    if (count == 0) return;
 
-      tp.layout(maxWidth: size.width - 24);
+    final scale = math.min(
+      size.width / (count * 150.0),
+      size.height / 300,
+    ).clamp(0.48, 1.0).toDouble();
 
-      tp.paint(
+    for (var i = 0; i < count; i++) {
+      final x = size.width * (i + 1) / (count + 1);
+      final phase = (progress + i * 0.13) % 1;
+
+      _drawCharacter(
         canvas,
-        Offset(
-          (size.width - tp.width) / 2,
-          size.height - tp.height - 12,
-        ),
+        Offset(x, groundY - 3),
+        scene.characters[i],
+        phase,
+        scale,
       );
     }
+  }
+
+  void _drawSubtitle(Canvas canvas, Size size) {
+    if (scene.subtitle.isEmpty) return;
+
+    final painter = TextPainter(
+      text: TextSpan(
+        text: scene.subtitle,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 14,
+          fontWeight: FontWeight.bold,
+          shadows: [
+            Shadow(
+              color: Colors.black,
+              blurRadius: 4,
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.center,
+      maxLines: 2,
+    );
+
+    painter.layout(
+      maxWidth: size.width - 24,
+    );
+
+    painter.paint(
+      canvas,
+      Offset(
+        (size.width - painter.width) / 2,
+        size.height - painter.height - 12,
+      ),
+    );
   }
 
   void _drawCharacter(
@@ -267,13 +303,16 @@ class _ScenePainter extends CustomPainter {
     double t,
     double scale,
   ) {
-    final p = StickmanAnimation.pose(character.action, t);
+    final pose = StickmanAnimation.pose(
+      character.action,
+      t,
+    );
 
     canvas.save();
 
     canvas.translate(
       origin.dx,
-      origin.dy + p.bob * scale,
+      origin.dy + pose.bob * scale,
     );
 
     canvas.scale(scale);
@@ -284,23 +323,28 @@ class _ScenePainter extends CustomPainter {
       ..strokeWidth = 8
       ..strokeCap = StrokeCap.round;
 
-    final fill = Paint()..color = character.color;
+    final fill = Paint()
+      ..color = character.color;
 
+    // Ground shadow.
     canvas.drawOval(
       Rect.fromCenter(
         center: const Offset(0, 5),
         width: 45,
         height: 9,
       ),
-      Paint()..color = Colors.black.withOpacity(0.14),
+      Paint()
+        ..color = Colors.black.withOpacity(0.14),
     );
 
+    // Head.
     canvas.drawCircle(
       const Offset(0, -112),
       23,
       fill,
     );
 
+    // Eyes.
     final eye = Paint()..color = Colors.white;
 
     canvas.drawCircle(
@@ -315,6 +359,7 @@ class _ScenePainter extends CustomPainter {
       eye,
     );
 
+    // Smile.
     canvas.drawArc(
       Rect.fromCircle(
         center: const Offset(0, -106),
@@ -329,10 +374,11 @@ class _ScenePainter extends CustomPainter {
         ..strokeWidth = 2.5,
     );
 
+    // Body and arms.
     canvas.save();
 
     canvas.translate(0, -84);
-    canvas.rotate(p.tilt);
+    canvas.rotate(pose.tilt);
 
     canvas.drawLine(
       Offset.zero,
@@ -343,8 +389,8 @@ class _ScenePainter extends CustomPainter {
     canvas.drawLine(
       Offset.zero,
       Offset(
-        -36 * math.cos(p.leftArm),
-        36 * math.sin(p.leftArm),
+        -36 * math.cos(pose.leftArm),
+        36 * math.sin(pose.leftArm),
       ),
       stroke,
     );
@@ -352,19 +398,20 @@ class _ScenePainter extends CustomPainter {
     canvas.drawLine(
       Offset.zero,
       Offset(
-        36 * math.cos(p.rightArm),
-        36 * math.sin(p.rightArm),
+        36 * math.cos(pose.rightArm),
+        36 * math.sin(pose.rightArm),
       ),
       stroke,
     );
 
     canvas.restore();
 
+    // Legs.
     canvas.drawLine(
       const Offset(0, -27),
       Offset(
-        -27 * math.sin(p.leftLeg),
-        51 * math.cos(p.leftLeg),
+        -27 * math.sin(pose.leftLeg),
+        51 * math.cos(pose.leftLeg),
       ),
       stroke,
     );
@@ -372,8 +419,8 @@ class _ScenePainter extends CustomPainter {
     canvas.drawLine(
       const Offset(0, -27),
       Offset(
-        27 * math.sin(p.rightLeg),
-        51 * math.cos(p.rightLeg),
+        27 * math.sin(pose.rightLeg),
+        51 * math.cos(pose.rightLeg),
       ),
       stroke,
     );
@@ -382,7 +429,9 @@ class _ScenePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _ScenePainter old) {
+  bool shouldRepaint(
+    covariant _ScenePainter old,
+  ) {
     return old.progress != progress ||
         old.scene != scene ||
         old.backgroundImage != backgroundImage;
