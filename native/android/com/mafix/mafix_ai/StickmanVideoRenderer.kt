@@ -13,20 +13,18 @@ import java.io.File
 
 /**
  * Standalone Stickman MP4 renderer.
- * Accepts image frames and encodes them into a silent MP4 video.
+ * Encodes image frames into Full HD vertical MP4.
  */
 class StickmanVideoRenderer(
     private val context: Context
 ) {
     companion object {
-        
-private const val WIDTH = 1080
-private const val HEIGHT = 1920
-private const val FPS = 24
-private const val MIME = "video/avc"
-private const val BITRATE = 8_000_000
-
- }
+        private const val WIDTH = 1080
+        private const val HEIGHT = 1920
+        private const val FPS = 24
+        private const val MIME = "video/avc"
+        private const val BITRATE = 8_000_000
+    }
 
     fun renderFrames(
         framePaths: List<String>,
@@ -41,9 +39,9 @@ private const val BITRATE = 8_000_000
             "Duration dole ya kasance tsakanin 1 zuwa 300 seconds."
         }
 
-        framePaths.forEach {
-            require(File(it).exists()) {
-                "Ba a samu frame ba: $it"
+        framePaths.forEach { path ->
+            require(File(path).exists()) {
+                "Ba a samu frame ba: $path"
             }
         }
 
@@ -75,39 +73,42 @@ private const val BITRATE = 8_000_000
                 )
                 setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
                 setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-                setInteger(
-                    MediaFormat.KEY_I_FRAME_INTERVAL,
-                    2
-                )
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
 
-            encoder = MediaCodec.createEncoderByType(MIME)
-            encoder.configure(
+            val codec = MediaCodec.createEncoderByType(MIME)
+            encoder = codec
+
+            codec.configure(
                 format,
                 null,
                 null,
                 MediaCodec.CONFIGURE_FLAG_ENCODE
             )
 
-            inputSurface = encoder.createInputSurface()
-            muxer = MediaMuxer(
+            val surface = codec.createInputSurface()
+            inputSurface = surface
+
+            val videoMuxer = MediaMuxer(
                 output.absolutePath,
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
+            muxer = videoMuxer
 
-            encoder.start()
+            codec.start()
 
-            eglRenderer = EglFrameRenderer(
-                inputSurface,
+            val renderer = EglFrameRenderer(
+                surface,
                 WIDTH,
                 HEIGHT
             )
+            eglRenderer = renderer
 
             val totalFrames = durationSeconds * FPS
 
             fun drainEncoder(endOfStream: Boolean): Boolean {
                 while (true) {
-                    val index = encoder!!.dequeueOutputBuffer(
+                    val index = codec.dequeueOutputBuffer(
                         bufferInfo,
                         10_000
                     )
@@ -122,19 +123,20 @@ private const val BITRATE = 8_000_000
                                 "Encoder output format changed twice."
                             }
 
-                            videoTrack = muxer!!.addTrack(
-                                encoder.outputFormat
+                            videoTrack = videoMuxer.addTrack(
+                                codec.outputFormat
                             )
 
-                            muxer.start()
+                            videoMuxer.start()
                             muxerStarted = true
                         }
 
                         index >= 0 -> {
                             val encodedBuffer =
-                                encoder.getOutputBuffer(index)
+                                codec.getOutputBuffer(index)
 
-                            if (encodedBuffer != null &&
+                            if (
+                                encodedBuffer != null &&
                                 bufferInfo.size > 0
                             ) {
                                 check(muxerStarted) {
@@ -145,15 +147,14 @@ private const val BITRATE = 8_000_000
                                     bufferInfo.offset
                                 )
                                 encodedBuffer.limit(
-                                    bufferInfo.offset +
-                                        bufferInfo.size
+                                    bufferInfo.offset + bufferInfo.size
                                 )
 
                                 if (
-                                    bufferInfo.flags and
-                                    MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                                    (bufferInfo.flags and
+                                        MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
                                 ) {
-                                    muxer!!.writeSampleData(
+                                    videoMuxer.writeSampleData(
                                         videoTrack,
                                         encodedBuffer,
                                         bufferInfo
@@ -162,10 +163,10 @@ private const val BITRATE = 8_000_000
                             }
 
                             val eos =
-                                bufferInfo.flags and
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                                (bufferInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
 
-                            encoder.releaseOutputBuffer(index, false)
+                            codec.releaseOutputBuffer(index, false)
 
                             if (eos) return true
                         }
@@ -201,7 +202,7 @@ private const val BITRATE = 8_000_000
                         frameIndex.toLong() *
                             1_000_000_000L / FPS
 
-                    eglRenderer.submit(
+                    renderer.submit(
                         frame,
                         presentationTimeNs
                     )
@@ -220,10 +221,10 @@ private const val BITRATE = 8_000_000
                 }
             }
 
-            eglRenderer.release()
+            renderer.release()
             eglRenderer = null
 
-            encoder.signalEndOfInputStream()
+            codec.signalEndOfInputStream()
             drainEncoder(true)
 
             check(muxerStarted) {
