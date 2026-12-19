@@ -408,10 +408,15 @@ class _ScenePainter extends CustomPainter {
       }
     }
 
-    return target.clamp(
-      size.width * 0.08,
-      size.width * 0.92,
-    ).toDouble();
+    // Fallback yana tabbatar da cewa ba za a kira clamp a kan null ba.
+    final resolvedTarget = target ?? center;
+
+    return resolvedTarget
+        .clamp(
+          size.width * 0.08,
+          size.width * 0.92,
+        )
+        .toDouble();
   }
 
   void _drawCharacter(
