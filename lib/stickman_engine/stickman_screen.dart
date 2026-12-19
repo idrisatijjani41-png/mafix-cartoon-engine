@@ -1,3 +1,4 @@
+
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,8 @@ import 'stickman_models.dart';
 import 'stickman_renderer.dart';
 import 'stickman_generation_service.dart';
 import 'stickman_worker_api.dart';
+import 'stickman_frame_generator.dart';
+import 'stickman_video_export.dart';
 
 class StickmanScreen extends StatefulWidget {
   const StickmanScreen({
@@ -25,13 +28,19 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   late final StickmanGenerationService _service;
 
+  final StickmanVideoExport _videoExport = StickmanVideoExport();
+
   StickmanScene? scene;
   Map<String, dynamic>? aiPlan;
 
   final List<Uint8List> backgrounds = [];
 
   bool loading = false;
+  bool exporting = false;
+
+  double exportProgress = 0;
   String status = '';
+  String? exportedVideoPath;
 
   int duration = 30;
   int characterCount = 2;
@@ -80,6 +89,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       status = 'AI yana tsara labarin Stickman...';
       aiPlan = null;
       backgrounds.clear();
+      exportedVideoPath = null;
     });
 
     try {
@@ -93,6 +103,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
       setState(() {
         aiPlan = plan;
+        scene = StickmanPromptParser.parse(prompt);
         status = 'AI plan ya samu nasara.';
       });
 
@@ -139,12 +150,14 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
       if (mounted) {
         setState(() {
-          status = 'AI plan ya kammala. Background ${backgrounds.length} aka samu.';
+          status =
+              'AI plan ya kammala. Background ${backgrounds.length} aka samu.';
         });
       }
     } catch (e) {
       if (mounted) {
         _message('Generation error: $e');
+
         setState(() {
           status = 'Generation bai yi nasara ba.';
         });
@@ -153,6 +166,107 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (mounted) {
         setState(() {
           loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> exportVideo() async {
+    final prompt = controller.text.trim();
+
+    if (prompt.isEmpty) {
+      _message('Rubuta prompt da farko.');
+      return;
+    }
+
+    setState(() {
+      exporting = true;
+      exportProgress = 0;
+      exportedVideoPath = null;
+      status = 'Ana shirya 1080p video frames...';
+    });
+
+    List<String> framePaths = [];
+
+    try {
+      final parsedScene = StickmanPromptParser.parse(prompt);
+
+      final exportScene = StickmanScene(
+        prompt: prompt,
+        durationSeconds: duration,
+        characters: parsedScene.characters
+            .take(characterCount)
+            .toList(),
+        subtitle: parsedScene.subtitle,
+      );
+
+      setState(() {
+        scene = exportScene;
+      });
+
+      framePaths = await StickmanFrameGenerator.generateFrames(
+        scene: exportScene,
+        durationSeconds: duration,
+        onProgress: (progress) {
+          if (!mounted) return;
+
+          setState(() {
+            exportProgress = progress * 0.5;
+            status = 'Ana zana frames... '
+                '${(progress * 100).toStringAsFixed(0)}%';
+          });
+        },
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        status = 'Ana haɗa frames zuwa Full HD MP4...';
+      });
+
+      final videoPath = await _videoExport.exportMp4(
+        framePaths: framePaths,
+        durationSeconds: duration,
+        onProgress: (progress) {
+          if (!mounted) return;
+
+          setState(() {
+            exportProgress = 0.5 + (progress * 0.5);
+            status = 'Ana encode MP4... '
+                '${(progress * 100).toStringAsFixed(0)}%';
+          });
+        },
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        exportedVideoPath = videoPath;
+        exportProgress = 1;
+        status = 'An gama samar da MP4.';
+      });
+
+      _message('An samar da Full HD MP4.');
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          status = 'Video export ya gaza.';
+        });
+
+        _message('Export error: $e');
+      }
+    } finally {
+      if (framePaths.isNotEmpty) {
+        try {
+          await StickmanFrameGenerator.deleteFrames(framePaths);
+        } catch (e) {
+          debugPrint('Frame cleanup error: $e');
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          exporting = false;
         });
       }
     }
@@ -192,7 +306,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
               border: OutlineInputBorder(),
               labelText: 'Your story prompt',
               hintText:
-                  'Create 3 stickmen in a school. One is teaching while the others are talking. 30 seconds.',
+                  'Create 3 stickmen in a school. One is teaching while the others are talking.',
             ),
           ),
 
@@ -211,7 +325,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
                   ),
                 )
                 .toList(),
-            onChanged: loading
+            onChanged: loading || exporting
                 ? null
                 : (value) {
                     if (value != null) {
@@ -234,7 +348,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
                 child: Text('${i + 1} characters'),
               ),
             ),
-            onChanged: loading
+            onChanged: loading || exporting
                 ? null
                 : (value) {
                     if (value != null) {
@@ -246,7 +360,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
           const SizedBox(height: 16),
 
           FilledButton.icon(
-            onPressed: loading ? null : generateWithAI,
+            onPressed: loading || exporting ? null : generateWithAI,
             icon: const Icon(Icons.auto_awesome),
             label: const Text('Generate with AI'),
           ),
@@ -254,19 +368,38 @@ class _StickmanScreenState extends State<StickmanScreen> {
           const SizedBox(height: 8),
 
           OutlinedButton.icon(
-            onPressed: loading ? null : createPreview,
+            onPressed: loading || exporting ? null : createPreview,
             icon: const Icon(Icons.play_arrow),
             label: const Text('Create local preview'),
           ),
 
-          if (loading) ...[
+          const SizedBox(height: 12),
+
+          FilledButton.icon(
+            onPressed: loading || exporting ? null : exportVideo,
+            icon: const Icon(Icons.movie_creation),
+            label: const Text('Create Full HD 1080p MP4'),
+          ),
+
+          if (loading || exporting) ...[
             const SizedBox(height: 18),
-            const LinearProgressIndicator(),
+            LinearProgressIndicator(
+              value: exporting ? exportProgress : null,
+            ),
           ],
 
           if (status.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(status),
+          ],
+
+          if (exportedVideoPath != null) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'MP4 output path:',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            SelectableText(exportedVideoPath!),
           ],
 
           if (aiPlan != null) ...[
@@ -281,17 +414,14 @@ class _StickmanScreenState extends State<StickmanScreen> {
             ),
 
             Text(
-              aiPlan!['title']?.toString() ??
-                  'Stickman Story',
+              aiPlan!['title']?.toString() ?? 'Stickman Story',
             ),
 
             const SizedBox(height: 12),
 
             const Text(
               'Generated 3D-style backgrounds',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontWeight: FontWeight.bold),
             ),
 
             ...backgrounds.map(
@@ -309,9 +439,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
             ),
 
             if (backgrounds.isEmpty)
-              const Text(
-                'Ba a samu background ba tukuna.',
-              ),
+              const Text('Ba a samu background ba tukuna.'),
           ],
 
           if (scene != null) ...[
@@ -319,7 +447,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
             Text(
               '${scene!.characters.length} characters • '
-              '${scene!.durationSeconds} seconds',
+              '$duration seconds',
             ),
 
             const SizedBox(height: 8),
