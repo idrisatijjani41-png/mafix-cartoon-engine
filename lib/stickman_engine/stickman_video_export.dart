@@ -1,7 +1,63 @@
-/// MP4 export adapter contract. Android frame encoding and audio muxing are
-/// intentionally not implemented in this isolated prototype.
+
+import 'package:flutter/services.dart';
+
+/// Connects Flutter Stickman Engine to native Android MP4 encoder.
 class StickmanVideoExport {
-  const StickmanVideoExport();
-  Future<String> exportMp4() => Future.error(UnsupportedError(
-    'MP4 export bai fara aiki ba tukuna. Ana bukatar Android MediaCodec/MediaMuxer implementation.'));
+  StickmanVideoExport();
+
+  static const MethodChannel _channel = MethodChannel(
+    'mafix/stickman_video',
+  );
+
+  Future<String> exportMp4({
+    required List<String> framePaths,
+    required int durationSeconds,
+    void Function(double progress)? onProgress,
+  }) async {
+    if (framePaths.isEmpty) {
+      throw ArgumentError('Ba a samar da frame ba.');
+    }
+
+    if (durationSeconds < 1 || durationSeconds > 300) {
+      throw ArgumentError(
+        'Duration dole ya kasance tsakanin 1 zuwa 300 seconds.',
+      );
+    }
+
+    if (onProgress != null) {
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'progress') {
+          final value = call.arguments;
+
+          if (value is num) {
+            onProgress(value.toDouble().clamp(0.0, 1.0));
+          }
+        }
+      });
+    }
+
+    try {
+      final result = await _channel.invokeMethod<String>(
+        'renderFrames',
+        {
+          'framePaths': framePaths,
+          'durationSeconds': durationSeconds,
+        },
+      );
+
+      if (result == null || result.isEmpty) {
+        throw StateError('Android bai dawo da MP4 path ba.');
+      }
+
+      return result;
+    } on PlatformException catch (error) {
+      throw StateError(
+        'Stickman MP4 export ya gaza: ${error.message ?? error.code}',
+      );
+    } finally {
+      if (onProgress != null) {
+        await _channel.setMethodCallHandler(null);
+      }
+    }
+  }
 }
