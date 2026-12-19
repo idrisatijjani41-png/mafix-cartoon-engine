@@ -1,3 +1,4 @@
+
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -30,18 +31,13 @@ class _StickmanScreenState extends State<StickmanScreen> {
   final TextEditingController controller = TextEditingController();
 
   late final StickmanGenerationService _service;
-
   final StickmanVideoExport _videoExport = StickmanVideoExport();
-
   final StickmanDialogueEngine _dialogueEngine =
       StickmanDialogueEngine();
-
   final StickmanSubtitleEngine _subtitleEngine =
       StickmanSubtitleEngine();
-
   final StickmanAiSceneEngine _aiSceneEngine =
       StickmanAiSceneEngine();
-
   final StickmanMultiVoiceService _multiVoiceService =
       StickmanMultiVoiceService();
 
@@ -64,8 +60,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
   String? exportedVideoPath;
   String? generatedAudioPath;
 
+  // These values are inferred from the AI plan, not user controls.
   int duration = 30;
-  int characterCount = 2;
+  int characterCount = 1;
 
   @override
   void initState() {
@@ -175,6 +172,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       _aiPlanDuration = null;
       _aiPlanCharacterCount = null;
 
+      scene = null;
       backgrounds.clear();
       sceneBackgrounds.clear();
 
@@ -196,7 +194,10 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
       final detectedCount = rawCharacters is List
           ? rawCharacters.length.clamp(1, 6).toInt()
-          : 2;
+          : StickmanPromptParser.parse(prompt)
+              .characters.length
+              .clamp(1, 6)
+              .toInt();
 
       if (!mounted) return;
 
@@ -221,52 +222,51 @@ class _StickmanScreenState extends State<StickmanScreen> {
           ? rawScenes.take(8).toList()
           : <dynamic>[];
 
-      if (scenes.isNotEmpty) {
-        for (var i = 0; i < scenes.length; i++) {
-          if (!mounted) return;
-
-          final item = scenes[i];
-
-          if (item is! Map) continue;
-
-          final backgroundPrompt =
-              item['background_prompt']?.toString() ??
-              item['location']?.toString() ??
-              item['description']?.toString() ??
-              '';
-
-          if (backgroundPrompt.trim().isEmpty) {
-            throw FormatException(
-              'Scene ${i + 1} bai samu cikakken background prompt ba.',
-            );
-          }
-
-          setState(() {
-            status =
-                'Ana samar da background ${i + 1}/${scenes.length}...';
-          });
-
-          try {
-            final image = await _service.generateBackground(
-              prompt: backgroundPrompt,
-            );
-
-            if (!mounted) return;
-
-            setState(() {
-              sceneBackgrounds[i] = image;
-              backgrounds.add(image);
-            });
-          } catch (e) {
-            throw StateError(
-              'An kasa samar da background na scene ${i + 1}: $e',
-            );
-          }
-        }
+      if (scenes.isEmpty) {
+        throw StateError('AI bai samar da scenes ba.');
       }
 
-      if (scenes.isEmpty ||
-          sceneBackgrounds.length != scenes.length) {
+      for (var i = 0; i < scenes.length; i++) {
+        if (!mounted) return;
+
+        final item = scenes[i];
+
+        if (item is! Map) {
+          throw FormatException(
+            'Scene ${i + 1} bai da ingantaccen tsari.',
+          );
+        }
+
+        final backgroundPrompt =
+            item['background_prompt']?.toString() ??
+            item['location']?.toString() ??
+            item['description']?.toString() ??
+            '';
+
+        if (backgroundPrompt.trim().isEmpty) {
+          throw FormatException(
+            'Scene ${i + 1} bai samu background prompt ba.',
+          );
+        }
+
+        setState(() {
+          status =
+              'Ana samar da background ${i + 1}/${scenes.length}...';
+        });
+
+        final image = await _service.generateBackground(
+          prompt: backgroundPrompt,
+        );
+
+        if (!mounted) return;
+
+        setState(() {
+          sceneBackgrounds[i] = image;
+          backgrounds.add(image);
+        });
+      }
+
+      if (sceneBackgrounds.length != scenes.length) {
         throw StateError(
           'Ba a samar da dukkan scene backgrounds ba.',
         );
@@ -275,7 +275,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (mounted) {
         setState(() {
           status =
-              'An samar da dukkan backgrounds ${sceneBackgrounds.length}.';
+              'An samar da backgrounds ${sceneBackgrounds.length}.';
         });
       }
     } catch (e) {
@@ -309,7 +309,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
     if (expectedBackgrounds == 0 ||
         sceneBackgrounds.length != expectedBackgrounds) {
       _message(
-        'Ba a kammala samar da dukkan backgrounds ba. Ka sake gwadawa.',
+        'Ba a kammala samar da backgrounds ba. Ka sake gwadawa.',
       );
       return;
     }
@@ -356,11 +356,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
       language: 'en-US',
     );
 
-    if (segments.isNotEmpty) {
-      generatedAudioPath = segments.first['path']?.toString();
-    } else {
-      generatedAudioPath = null;
-    }
+    generatedAudioPath = segments.isNotEmpty
+        ? segments.first['path']?.toString()
+        : null;
 
     return segments;
   }
@@ -423,7 +421,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
       if (audioSegments.isEmpty) {
         throw StateError(
           'Ba a samar da muryar dialogue ba. '
-          'Duba muryar English ta Android ko dialogue ɗin prompt.',
+          'Duba muryar Android ko dialogue ɗin prompt.',
         );
       }
 
@@ -494,7 +492,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
     } finally {
       if (audioSegments.isNotEmpty) {
         try {
-          await _multiVoiceService.deleteGeneratedSegments(audioSegments);
+          await _multiVoiceService.deleteGeneratedSegments(
+            audioSegments,
+          );
         } catch (e) {
           debugPrint('Dialogue audio cleanup error: $e');
         }
@@ -524,10 +524,14 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   Future<void> _playGeneratedVideo() async {
     final path = exportedVideoPath;
-    if (path == null || path.isEmpty || exporting || savingVideo) return;
+
+    if (path == null || path.isEmpty || exporting || savingVideo) {
+      return;
+    }
 
     try {
       final opened = await _videoExport.openInPlayer(path);
+
       if (!opened && mounted) {
         _message('Ba a samu video player da zai buɗe MP4 ba.');
       }
@@ -538,7 +542,10 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   Future<void> _saveGeneratedVideo() async {
     final path = exportedVideoPath;
-    if (path == null || path.isEmpty || exporting || savingVideo) return;
+
+    if (path == null || path.isEmpty || exporting || savingVideo) {
+      return;
+    }
 
     setState(() {
       savingVideo = true;
@@ -546,8 +553,10 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
     try {
       final savedPath = await _videoExport.saveToDownloads(path);
+
       if (mounted) {
         _message('An ajiye bidiyon a Downloads.');
+
         setState(() {
           status = 'An ajiye bidiyon: $savedPath';
         });
@@ -565,6 +574,9 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // One preview background, with all characters composited over it.
+    final previewBackground = sceneBackgrounds[0];
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('MAFIX Stickman Engine'),
@@ -589,21 +601,30 @@ class _StickmanScreenState extends State<StickmanScreen> {
             maxLength: 3000,
             onChanged: (_) {
               if (mounted) {
-                setState(() {});
+                setState(() {
+                  aiPlan = null;
+                  scene = null;
+                  _aiPlanPrompt = null;
+                  _aiPlanDuration = null;
+                  _aiPlanCharacterCount = null;
+                  backgrounds.clear();
+                  sceneBackgrounds.clear();
+                  exportedVideoPath = null;
+                });
               }
             },
             decoration: const InputDecoration(
               border: OutlineInputBorder(),
               labelText: 'Complete video prompt',
               hintText:
-                  'Create a 45-second video with three stickmen. Describe their actions, dialogue, voices and 3D locations.',
+                  'Describe your story, characters, actions, dialogue, voices, duration and locations.',
             ),
           ),
 
           const SizedBox(height: 12),
 
           const Text(
-            'Rubuta tsawon bidiyo, adadin mutane, yadda za su yi motsi, tattaunawa, muryoyi da background a prompt ɗaya.',
+            'Rubuta duk abin da kake so a bidiyon a prompt guda. AI zai gano tsawon bidiyo, adadin stickmen, motsinsu, tattaunawa, muryoyi da backgrounds.',
             style: TextStyle(color: Colors.white70),
           ),
 
@@ -646,7 +667,8 @@ class _StickmanScreenState extends State<StickmanScreen> {
               children: [
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: savingVideo ? null : _playGeneratedVideo,
+                    onPressed:
+                        savingVideo ? null : _playGeneratedVideo,
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('Play video'),
                   ),
@@ -654,12 +676,15 @@ class _StickmanScreenState extends State<StickmanScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: savingVideo ? null : _saveGeneratedVideo,
+                    onPressed:
+                        savingVideo ? null : _saveGeneratedVideo,
                     icon: savingVideo
                         ? const SizedBox(
                             width: 16,
                             height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                            ),
                           )
                         : const Icon(Icons.download),
                     label: Text(
@@ -679,7 +704,6 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
           if (aiPlan != null) ...[
             const SizedBox(height: 20),
-
             const Text(
               'AI Story Plan',
               style: TextStyle(
@@ -687,51 +711,41 @@ class _StickmanScreenState extends State<StickmanScreen> {
                 fontWeight: FontWeight.bold,
               ),
             ),
-
             Text(
               aiPlan!['title']?.toString() ?? 'Stickman Story',
             ),
-
-            const SizedBox(height: 12),
-
-            const Text(
-              'Generated backgrounds',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-
-            ...backgrounds.map(
-              (image) => Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.memory(
-                    image,
-                    fit: BoxFit.cover,
-                    width: double.infinity,
-                  ),
-                ),
-              ),
-            ),
-
-            if (backgrounds.isEmpty)
-              const Text('Ba a samu background ba tukuna.'),
           ],
 
           if (scene != null) ...[
             const SizedBox(height: 20),
-
             Text(
-              '${scene!.characters.length} characters • $duration seconds',
+              '${scene!.characters.length} characters • ${scene!.durationSeconds} seconds',
             ),
-
             const SizedBox(height: 8),
 
             AspectRatio(
               aspectRatio: 9 / 16,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: StickmanRenderer(
-                  scene: scene!,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (previewBackground != null)
+                      Image.memory(
+                        previewBackground,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                      )
+                    else
+                      const ColoredBox(
+                        color: Color(0xff20232b),
+                      ),
+
+                    StickmanRenderer(
+                      scene: scene!,
+                      transparentBackground: true,
+                    ),
+                  ],
                 ),
               ),
             ),
