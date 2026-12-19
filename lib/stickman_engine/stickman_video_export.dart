@@ -89,7 +89,7 @@ class StickmanVideoExport {
       );
     } finally {
       if (onProgress != null) {
-        await _channel.setMethodCallHandler(null);
+        _channel.setMethodCallHandler(null);
       }
     }
   }
