@@ -1,35 +1,68 @@
 
-import 'package:flutter/services.dart';
+package com.mafix.mafix_ai
 
-class StickmanVoiceService {
-  StickmanVoiceService({MethodChannel? channel})
-      : _channel = channel ?? const MethodChannel('mafix/stickman_tts');
+import android.content.Context
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 
-  final MethodChannel _channel;
+class StickmanTtsBridge(context: Context) {
 
-  Future<bool> isAvailable() async {
-    final result = await _channel.invokeMethod<bool>('isAvailable');
-    return result ?? false;
-  }
+    private var ready = false
+    private var tts: TextToSpeech? = null
 
-  Future<void> speak(
-    String text, {
-    String language = 'en-US',
-    double speechRate = 0.9,
-    double pitch = 1.0,
-  }) async {
-    final cleaned = text.trim();
-    if (cleaned.isEmpty) return;
+    init {
+        tts = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val language = tts?.setLanguage(Locale.US)
+                ready = language != null &&
+                    language != TextToSpeech.LANG_MISSING_DATA &&
+                    language != TextToSpeech.LANG_NOT_SUPPORTED
+            }
+        }
+    }
 
-    await _channel.invokeMethod<void>('speak', {
-      'text': cleaned,
-      'language': language,
-      'speechRate': speechRate.clamp(0.5, 2.0),
-      'pitch': pitch.clamp(0.5, 2.0),
-    });
-  }
+    fun isAvailable(): Boolean = ready
 
-  Future<void> stop() async {
-    await _channel.invokeMethod<void>('stop');
-  }
+    fun speak(
+        text: String,
+        language: String = "en-US",
+        speechRate: Float = 0.9f,
+        pitch: Float = 1.0f
+    ): Boolean {
+        val engine = tts ?: return false
+        if (!ready || text.isBlank()) return false
+
+        val locale = when (language.lowercase()) {
+            "en-gb" -> Locale.UK
+            "en-us" -> Locale.US
+            else -> Locale.US
+        }
+
+        val languageResult = engine.setLanguage(locale)
+        if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+            languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            return false
+        }
+
+        engine.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
+        engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+
+        return engine.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "stickman_${System.currentTimeMillis()}"
+        ) == TextToSpeech.SUCCESS
+    }
+
+    fun stop() {
+        tts?.stop()
+    }
+
+    fun release() {
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        ready = false
+    }
 }
