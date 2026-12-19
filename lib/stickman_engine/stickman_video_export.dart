@@ -1,8 +1,9 @@
 
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 
-/// Connects Flutter Stickman Engine to native Android MP4 encoder
-/// and reuses the existing Android media actions.
+/// Connects Flutter Stickman Engine to native Android MP4 encoder.
 class StickmanVideoExport {
   StickmanVideoExport();
 
@@ -10,8 +11,6 @@ class StickmanVideoExport {
     'mafix/stickman_video',
   );
 
-  // Reuse the existing native media actions.
-  // This does not change the Cartoon Engine pipeline.
   static const MethodChannel _mediaChannel = MethodChannel(
     'mafix/cartoon_renderer',
   );
@@ -33,25 +32,77 @@ class StickmanVideoExport {
       );
     }
 
+    // Verify every frame before sending work to native Android.
+    for (var i = 0; i < framePaths.length; i++) {
+      final path = framePaths[i].trim();
+
+      if (path.isEmpty) {
+        throw StateError('Frame ${i + 1} ba shi da file path.');
+      }
+
+      final file = File(path);
+
+      if (!await file.exists()) {
+        throw StateError('Ba a samu frame ${i + 1} ba: $path');
+      }
+
+      if (await file.length() < 100) {
+        throw StateError('Frame ${i + 1} bai cika ba.');
+      }
+    }
+
     if (audioPath != null && audioPath.trim().isEmpty) {
       audioPath = null;
     }
 
-    final validAudioSegments = audioSegments.where((segment) {
-      final path = segment['path'];
-      final start = segment['startMilliseconds'];
+    if (audioPath != null) {
+      final audioFile = File(audioPath);
 
-      return path is String &&
-          path.trim().isNotEmpty &&
-          start is num &&
-          start >= 0;
-    }).map((segment) {
-      return <String, Object?>{
-        'path': (segment['path'] as String).trim(),
-        'startMilliseconds':
-            (segment['startMilliseconds'] as num).toInt(),
-      };
-    }).toList();
+      if (!await audioFile.exists()) {
+        throw StateError('Ba a samu audio file ba: $audioPath');
+      }
+
+      if (await audioFile.length() <= 44) {
+        throw StateError('Audio file bai cika ba.');
+      }
+    }
+
+    final validAudioSegments = <Map<String, Object?>>[];
+
+    for (final segment in audioSegments) {
+      final rawPath = segment['path'];
+      final rawStart = segment['startMilliseconds'];
+
+      if (rawPath is! String ||
+          rawPath.trim().isEmpty ||
+          rawStart is! num ||
+          rawStart < 0) {
+        continue;
+      }
+
+      final path = rawPath.trim();
+      final file = File(path);
+
+      if (!await file.exists()) {
+        throw StateError('Ba a samu dialogue audio ba: $path');
+      }
+
+      if (await file.length() <= 44) {
+        throw StateError('Dialogue audio bai cika ba: $path');
+      }
+
+      validAudioSegments.add({
+        'path': path,
+        'startMilliseconds': rawStart.toInt(),
+      });
+    }
+
+    if (validAudioSegments.isEmpty &&
+        audioPath == null) {
+      throw StateError(
+        'Ba a samu audio ko dialogue segments da za a haɗa ba.',
+      );
+    }
 
     if (onProgress != null) {
       _channel.setMethodCallHandler((call) async {
@@ -84,11 +135,34 @@ class StickmanVideoExport {
         arguments,
       );
 
-      if (result == null || result.isEmpty) {
-        throw StateError('Android bai dawo da MP4 path ba.');
+      if (result == null || result.trim().isEmpty) {
+        throw StateError(
+          'Android bai dawo da MP4 path ba.',
+        );
       }
 
-      return result;
+      final outputPath = result.trim();
+      final outputFile = File(outputPath);
+
+      if (!await outputFile.exists()) {
+        throw StateError(
+          'Android ya dawo da path amma MP4 file bai wanzu ba.',
+        );
+      }
+
+      final outputLength = await outputFile.length();
+
+      if (outputLength < 1024) {
+        throw StateError(
+          'MP4 file bai cika ba. Size: $outputLength bytes.',
+        );
+      }
+
+      if (onProgress != null) {
+        onProgress(1.0);
+      }
+
+      return outputPath;
     } on PlatformException catch (error) {
       throw StateError(
         'Stickman MP4 export ya gaza: '
@@ -109,6 +183,12 @@ class StickmanVideoExport {
       throw ArgumentError('Ba a samu hanyar bidiyon ba.');
     }
 
+    final file = File(path);
+
+    if (!await file.exists() || await file.length() < 1024) {
+      throw StateError('MP4 file bai wanzu ba ko bai cika ba.');
+    }
+
     try {
       final result = await _mediaChannel.invokeMethod<bool>(
         'openInPlayer',
@@ -123,12 +203,18 @@ class StickmanVideoExport {
     }
   }
 
-  /// Saves the generated Stickman MP4 into the device Downloads folder.
+  /// Saves the generated Stickman MP4 into Downloads.
   Future<String> saveToDownloads(String videoPath) async {
     final path = videoPath.trim();
 
     if (path.isEmpty) {
       throw ArgumentError('Ba a samu hanyar bidiyon ba.');
+    }
+
+    final file = File(path);
+
+    if (!await file.exists() || await file.length() < 1024) {
+      throw StateError('MP4 file bai wanzu ba ko bai cika ba.');
     }
 
     try {
@@ -138,7 +224,9 @@ class StickmanVideoExport {
       );
 
       if (result == null || result.isEmpty) {
-        throw StateError('Android bai dawo da hanyar Downloads ba.');
+        throw StateError(
+          'Android bai dawo da hanyar Downloads ba.',
+        );
       }
 
       return result;
