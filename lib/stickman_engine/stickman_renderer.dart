@@ -399,7 +399,6 @@ class _ScenePainter extends CustomPainter {
     canvas.translate(origin.dx, origin.dy + pose.bob * scale);
     canvas.scale(scale);
 
-    // Shadow beneath the character.
     canvas.drawOval(
       Rect.fromCenter(
         center: const Offset(0, 5),
@@ -409,7 +408,6 @@ class _ScenePainter extends CustomPainter {
       Paint()..color = Colors.black.withOpacity(0.17),
     );
 
-    // Legs: two articulated legs with knees and shoes.
     final leftHip = const Offset(-12, -39);
     final rightHip = const Offset(12, -39);
 
@@ -446,7 +444,6 @@ class _ScenePainter extends CustomPainter {
     _drawShoe(canvas, leftFoot, dark, false);
     _drawShoe(canvas, rightFoot, dark, true);
 
-    // Neck.
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         const Rect.fromLTWH(-7, -107, 14, 19),
@@ -455,7 +452,6 @@ class _ScenePainter extends CustomPainter {
       Paint()..color = skin,
     );
 
-    // Torso with a proper cartoon clothing shape.
     canvas.save();
     canvas.translate(0, -85);
     canvas.rotate(pose.tilt);
@@ -486,7 +482,6 @@ class _ScenePainter extends CustomPainter {
         ..strokeWidth = 2.8,
     );
 
-    // Shirt collar.
     final collar = Path()
       ..moveTo(-10, 1)
       ..lineTo(0, 10)
@@ -501,7 +496,6 @@ class _ScenePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    // Arms with elbow joints and visible hands.
     final shoulderLeft = const Offset(-21, 13);
     final shoulderRight = const Offset(21, 13);
 
@@ -543,13 +537,12 @@ class _ScenePainter extends CustomPainter {
 
     canvas.restore();
 
-    // Head and face.
     canvas.save();
     canvas.translate(0, -127);
 
     canvas.drawOval(
-      const Rect.fromCenter(
-        center: Offset(0, 0),
+      Rect.fromCenter(
+        center: const Offset(0, 0),
         width: 57,
         height: 65,
       ),
@@ -557,8 +550,8 @@ class _ScenePainter extends CustomPainter {
     );
 
     canvas.drawOval(
-      const Rect.fromCenter(
-        center: Offset(0, 0),
+      Rect.fromCenter(
+        center: const Offset(0, 0),
         width: 57,
         height: 65,
       ),
@@ -709,8 +702,8 @@ class _ScenePainter extends CustomPainter {
       );
     } else {
       canvas.drawOval(
-        const Rect.fromCenter(
-          center: Offset(-10, -5),
+        Rect.fromCenter(
+          center: const Offset(-10, -5),
           width: 12,
           height: 16,
         ),
@@ -718,8 +711,8 @@ class _ScenePainter extends CustomPainter {
       );
 
       canvas.drawOval(
-        const Rect.fromCenter(
-          center: Offset(10, -5),
+        Rect.fromCenter(
+          center: const Offset(10, -5),
           width: 12,
           height: 16,
         ),
@@ -730,7 +723,6 @@ class _ScenePainter extends CustomPainter {
       canvas.drawCircle(const Offset(11, -5), 3.5, pupil);
     }
 
-    // Eyebrows.
     final brow = Paint()
       ..color = const Color(0xff292929)
       ..strokeWidth = 2.6
@@ -761,14 +753,12 @@ class _ScenePainter extends CustomPainter {
       );
     }
 
-    // Nose.
     canvas.drawCircle(
       const Offset(0, 7),
       1.4,
       Paint()..color = const Color(0xff9b6c57),
     );
 
-    // Mouth changes with speech and emotion.
     final mouth = Paint()..color = const Color(0xff241817);
 
     if (action == StickmanAction.talk) {
@@ -785,8 +775,8 @@ class _ScenePainter extends CustomPainter {
         value.contains('shocked') ||
         value.contains('afraid')) {
       canvas.drawOval(
-        const Rect.fromCenter(
-          center: Offset(0, 19),
+        Rect.fromCenter(
+          center: const Offset(0, 19),
           width: 10,
           height: 13,
         ),
@@ -827,8 +817,8 @@ class _ScenePainter extends CustomPainter {
       );
     }
 
-    // Cheeks.
-    final cheek = Paint()..color = const Color(0xffed8d82).withOpacity(0.35);
+    final cheek =
+        Paint()..color = const Color(0xffed8d82).withOpacity(0.35);
     canvas.drawCircle(const Offset(-20, 12), 4, cheek);
     canvas.drawCircle(const Offset(20, 12), 4, cheek);
   }
