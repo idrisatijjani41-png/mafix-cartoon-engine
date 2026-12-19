@@ -30,7 +30,9 @@ class StickmanVideoExport {
           final value = call.arguments;
 
           if (value is num) {
-            onProgress(value.toDouble().clamp(0.0, 1.0));
+            onProgress(
+              value.toDouble().clamp(0.0, 1.0).toDouble(),
+            );
           }
         }
       });
