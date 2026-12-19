@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'stickman_models.dart';
 import 'stickman_renderer.dart';
 import 'stickman_subtitle_engine.dart';
+import 'stickman_ai_scene_engine.dart';
 
 class StickmanFrameGenerator {
   StickmanFrameGenerator._();
@@ -21,6 +22,8 @@ class StickmanFrameGenerator {
     required StickmanScene scene,
     required int durationSeconds,
     List<Uint8List> backgroundImages = const [],
+    Map<int, Uint8List> aiSceneBackgrounds = const {},
+    List<StickmanAiSceneCue> aiSceneCues = const [],
     List<StickmanSubtitleCue> dialogueCues = const [],
     void Function(double progress)? onProgress,
   }) async {
@@ -50,7 +53,7 @@ class StickmanFrameGenerator {
 
     ui.Codec? activeCodec;
     ui.Image? activeImage;
-    int activeBackgroundIndex = -1;
+    int activeBackgroundKey = -1;
 
     try {
       for (var frameIndex = 0;
@@ -64,78 +67,132 @@ class StickmanFrameGenerator {
             (elapsedSeconds % animationCycleSeconds) /
             animationCycleSeconds;
 
-        ui.Image? frameBackground;
+        StickmanAiSceneCue? activeAiScene;
 
-        if (backgroundImages.isNotEmpty) {
-          final backgroundIndex = (
-            frameIndex * backgroundImages.length ~/ frameCount
-          ).clamp(0, backgroundImages.length - 1);
-
-          if (backgroundIndex != activeBackgroundIndex) {
-            activeImage?.dispose();
-            activeImage = null;
-
-            activeCodec?.dispose();
-            activeCodec = null;
-
-            final bytes = backgroundImages[backgroundIndex];
-
-            if (bytes.isNotEmpty) {
-              activeCodec = await ui.instantiateImageCodec(bytes);
-              final decoded = await activeCodec.getNextFrame();
-              activeImage = decoded.image;
-            }
-
-            activeBackgroundIndex = backgroundIndex;
+        for (final cue in aiSceneCues) {
+          if (elapsedMilliseconds >= cue.startMilliseconds &&
+              elapsedMilliseconds < cue.endMilliseconds) {
+            activeAiScene = cue;
+            break;
           }
-
-          frameBackground = activeImage;
         }
 
-        StickmanScene frameScene = scene;
+        Uint8List? selectedBackground;
+        int selectedBackgroundKey = -1;
 
-        if (dialogueCues.isNotEmpty) {
-          StickmanSubtitleCue? activeCue;
+        if (activeAiScene != null &&
+            aiSceneBackgrounds.containsKey(activeAiScene.index)) {
+          selectedBackground =
+              aiSceneBackgrounds[activeAiScene.index];
+          selectedBackgroundKey = 100000 + activeAiScene.index;
+        } else if (backgroundImages.isNotEmpty) {
+          final fallbackIndex = (
+            frameIndex * backgroundImages.length ~/ frameCount
+          ).clamp(0, backgroundImages.length - 1).toInt();
 
-          for (final cue in dialogueCues) {
+          selectedBackground = backgroundImages[fallbackIndex];
+          selectedBackgroundKey = fallbackIndex;
+        }
+
+        ui.Image? frameBackground;
+
+        if (selectedBackgroundKey != activeBackgroundKey) {
+          activeImage?.dispose();
+          activeImage = null;
+
+          activeCodec?.dispose();
+          activeCodec = null;
+
+          if (selectedBackground != null &&
+              selectedBackground.isNotEmpty) {
+            activeCodec = await ui.instantiateImageCodec(
+              selectedBackground,
+            );
+
+            final decoded = await activeCodec.getNextFrame();
+            activeImage = decoded.image;
+          }
+
+          activeBackgroundKey = selectedBackgroundKey;
+        }
+
+        frameBackground = activeImage;
+
+        StickmanSubtitleCue? activeSubtitle;
+
+        for (final cue in dialogueCues) {
+          if (elapsedMilliseconds >= cue.startMilliseconds &&
+              elapsedMilliseconds < cue.endMilliseconds) {
+            activeSubtitle = cue;
+            break;
+          }
+        }
+
+        StickmanAiDialogueCue? activeAiDialogue;
+
+        if (activeAiScene != null) {
+          for (final cue in activeAiScene.dialogue) {
             if (elapsedMilliseconds >= cue.startMilliseconds &&
                 elapsedMilliseconds < cue.endMilliseconds) {
-              activeCue = cue;
+              activeAiDialogue = cue;
               break;
             }
           }
+        }
 
-          final characters = <StickmanCharacter>[];
+        final characters = <StickmanCharacter>[];
 
-          for (final character in scene.characters) {
-            var action = character.action;
+        for (final character in scene.characters) {
+          var action = character.action;
 
-            if (action == StickmanAction.talk) {
-              action = StickmanAction.idle;
+          if (activeAiScene != null) {
+            final actionCue = activeAiScene.actions
+                .where(
+                  (cue) => cue.characterIndex == character.index,
+                )
+                .firstOrNull;
+
+            if (actionCue != null) {
+              action = actionCue.action;
             }
-
-            if (activeCue != null &&
-                character.index == activeCue.speakerIndex) {
-              action = StickmanAction.talk;
-            }
-
-            characters.add(
-              StickmanCharacter(
-                index: character.index,
-                color: character.color,
-                action: action,
-                name: character.name,
-              ),
-            );
           }
 
-          frameScene = StickmanScene(
-            prompt: scene.prompt,
-            durationSeconds: scene.durationSeconds,
-            characters: characters,
-            subtitle: activeCue?.text ?? '',
+          if (action == StickmanAction.talk) {
+            action = StickmanAction.idle;
+          }
+
+          final aiSpeakerIsActive =
+              activeAiDialogue != null &&
+              activeAiDialogue.speakerIndex == character.index;
+
+          final subtitleSpeakerIsActive =
+              activeSubtitle != null &&
+              activeSubtitle.speakerIndex == character.index;
+
+          if (aiSpeakerIsActive || subtitleSpeakerIsActive) {
+            action = StickmanAction.talk;
+          }
+
+          characters.add(
+            StickmanCharacter(
+              index: character.index,
+              color: character.color,
+              action: action,
+              name: character.name,
+            ),
           );
         }
+
+        final subtitleText = activeAiDialogue?.text ??
+            activeSubtitle?.text ??
+            '';
+
+        final frameScene = StickmanScene(
+          prompt: scene.prompt,
+          durationSeconds: scene.durationSeconds,
+          characters: characters,
+          subtitle: subtitleText,
+        );
 
         final bytes = await StickmanRenderer.renderFrame(
           scene: frameScene,
