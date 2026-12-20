@@ -85,25 +85,12 @@ jobs:
 
       - name: Format Dart sources and export formatter patch
         run: |
-          dart format \
-            lib/cartoon/audio_format_policy.dart \
-            lib/cartoon/cartoon_api.dart \
-            lib/cartoon/cartoon_models.dart \
-            lib/cartoon/cartoon_pipeline_service.dart \
-            lib/cartoon/speaker_diarization_service.dart \
-            lib/screens/home_screen.dart \
-            test/audio_generation_test.dart \
-            test/cartoon_models_test.dart
+          dart format lib/stickman_engine lib/screens/home_screen.dart test
 
           git diff --binary -- \
-            lib/cartoon/audio_format_policy.dart \
-            lib/cartoon/cartoon_api.dart \
-            lib/cartoon/cartoon_models.dart \
-            lib/cartoon/cartoon_pipeline_service.dart \
-            lib/cartoon/speaker_diarization_service.dart \
+            lib/stickman_engine \
             lib/screens/home_screen.dart \
-            test/audio_generation_test.dart \
-            test/cartoon_models_test.dart \
+            test \
             > /tmp/mafix-dart-format.patch
 
       - name: Upload formatter patch
