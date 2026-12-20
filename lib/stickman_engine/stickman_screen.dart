@@ -671,7 +671,7 @@ class _StickmanScreenState extends State<StickmanScreen> {
 
           const SizedBox(height: 12),
 
-          const Text(
+           Text(
             'Rubuta duk abin da kake so a bidiyon a prompt guda. AI zai gano tsawon bidiyo, adadin stickmen, motsinsu, tattaunawa, muryoyi da backgrounds.',
             style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
