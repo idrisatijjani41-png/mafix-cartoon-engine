@@ -1,0 +1,49 @@
+MAFIX STICKMAN ENGINE — PROJECT STATUS
+Updated: 2026-12-21
+Patch: v3.1.2 (Flutter renderer + Android silent MP4 validation)
+
+PROJECT SCOPE
+- MAFIX creates visual-only, silent Stickman MP4 videos from the user's prompt.
+- Video duration and cast size are prompt-driven within the Worker/app limits.
+- TTS, narration generation, voice recording and audio mixing are outside MAFIX.
+- Visual continuity requirements: consistent character identity, outfit, props,
+  scene background and action progression.
+
+BASELINE v3.1.1
+- Worker v3.1.1 syntax check and worker.test.mjs passed locally with fake AI.
+- Previous GitHub Actions build/test workflow passed for the v3.1.1 baseline.
+- Cloudflare Worker v3.1.1 was deployed. This v3.1.2 patch does not change Worker.
+- The screen uses streaming export; legacy file-based renderFrames remains unused
+  by the Stickman screen.
+
+CHANGES IN v3.1.2 PATCH
+[x] Pass each active AI beat's target, detail and seconds-in-beat from the parser
+    through frame generation to the shared scene painter.
+[x] Preview and exported frames now receive the same target/detail interaction data.
+[x] Renderer adds visible 2D interaction cues for doors, tables, boxes, sinks and
+    cookware; hand reach is directed toward the target.
+[x] Box interactions animate lifting, lowering, pushing, pulling, throwing and catching.
+[x] Removed the active native TTS MethodChannel and on-device TTS bridge.
+[x] Removed the unused Flutter voice/TTS service classes and native audio mixer/decoder.
+[x] Both streaming and legacy frame export now use silent-video-only native paths.
+[x] Removed WAV-to-AAC encoding and audio-track muxing from StickmanVideoRenderer.
+[x] Native finishStream no longer accepts audio segments or calls audio mixing/muxing.
+[x] Native stream returns the silent MP4 directly.
+[x] Added MediaExtractor validation for H.264 video track, 1080x1920 dimensions,
+    expected duration and absence of audio tracks.
+[x] Extended the visual-action parser test to assert detail and beat timing.
+
+TESTS AND LIMITATIONS
+[x] node --check worker/worker.js passed.
+[x] node worker/worker.test.mjs passed all checks in this patch session.
+[ ] Flutter/Dart analyze and tests not run: Flutter and Dart SDK are unavailable here.
+[ ] Android Kotlin compile and APK build not run: Android SDK/Gradle are unavailable here.
+[ ] No real-device MP4 validation has been run for this patch.
+[ ] No visual end-to-end test has yet confirmed that preview and final MP4 match.
+[ ] Real Workers AI image/scene quality and physical interaction quality still need
+    real prompt tests; fake-AI Worker tests cannot prove visual quality.
+
+IMPORTANT
+- Do not claim v3.1.2 is build-verified until GitHub Actions or a local Flutter/Android
+  toolchain compiles and tests these exact changed files.
+- Do not download/release an APK until build, device export and visual checks pass.
