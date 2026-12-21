@@ -1,10 +1,9 @@
-
 package com.mafix.mafix_ai
 
 import android.content.ContentValues
 import android.content.Intent
-import android.media.MediaScannerConnection
 import android.media.MediaExtractor
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -31,7 +30,6 @@ class MainActivity : FlutterActivity() {
 
     private var channel: MethodChannel? = null
     private var stickmanVideoChannel: MethodChannel? = null
-
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -63,7 +61,6 @@ class MainActivity : FlutterActivity() {
                                     applicationContext,
                                     path
                                 )
-
                                 mainHandler.post {
                                     result.success(savedPath)
                                 }
@@ -140,6 +137,7 @@ class MainActivity : FlutterActivity() {
         ).also { methodChannel ->
             methodChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
+
                     "renderFrames" -> {
                         val arguments = call.arguments as? Map<*, *>
 
@@ -188,6 +186,7 @@ class MainActivity : FlutterActivity() {
                                     )
 
                                 val outputFile = File(path)
+
                                 check(
                                     outputFile.isFile &&
                                         outputFile.length() > 1024L
@@ -213,25 +212,33 @@ class MainActivity : FlutterActivity() {
 
                     "beginStream" -> {
                         val seconds =
-                            (call.argument<Number>("durationSeconds"))?.toInt() ?: 0
+                            call.argument<Number>("durationSeconds")?.toInt()
+                                ?: 0
 
                         executor.execute {
                             try {
                                 frameStream?.cancel()
                                 frameStream = null
 
-                                val stream = StickmanFrameStream(applicationContext, seconds)
+                                val stream = StickmanFrameStream(
+                                    applicationContext,
+                                    seconds
+                                )
+
                                 stream.start()
                                 frameStream = stream
 
                                 mainHandler.post {
-                                    result.success(StickmanFrameStream.FPS)
+                                    result.success(
+                                        StickmanFrameStream.FPS
+                                    )
                                 }
                             } catch (error: Throwable) {
                                 mainHandler.post {
                                     result.error(
                                         "STICKMAN_STREAM_FAILED",
-                                        error.message ?: "Could not start the video encoder.",
+                                        error.message
+                                            ?: "Could not start the video encoder.",
                                         null
                                     )
                                 }
@@ -240,8 +247,11 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "pushFrame" -> {
-                        val index = call.argument<Number>("index")?.toInt()
-                        val rgba = call.argument<ByteArray>("rgba")
+                        val index =
+                            call.argument<Number>("index")?.toInt()
+
+                        val rgba =
+                            call.argument<ByteArray>("rgba")
 
                         if (index == null || rgba == null) {
                             result.error(
@@ -255,14 +265,21 @@ class MainActivity : FlutterActivity() {
                         executor.execute {
                             try {
                                 val stream = frameStream
-                                    ?: throw IllegalStateException("Video stream has not started.")
+                                    ?: throw IllegalStateException(
+                                        "Video stream has not started."
+                                    )
+
                                 stream.push(index, rgba)
-                                mainHandler.post { result.success(null) }
+
+                                mainHandler.post {
+                                    result.success(null)
+                                }
                             } catch (error: Throwable) {
                                 mainHandler.post {
                                     result.error(
                                         "STICKMAN_STREAM_FAILED",
-                                        error.message ?: "Could not encode a frame.",
+                                        error.message
+                                            ?: "Could not encode a frame.",
                                         null
                                     )
                                 }
@@ -272,23 +289,34 @@ class MainActivity : FlutterActivity() {
 
                     "cancelStream" -> {
                         executor.execute {
-                            try { frameStream?.cancel() } catch (_: Throwable) {}
+                            try {
+                                frameStream?.cancel()
+                            } catch (_: Throwable) {
+                            }
+
                             frameStream = null
-                            mainHandler.post { result.success(null) }
+
+                            mainHandler.post {
+                                result.success(null)
+                            }
                         }
                     }
 
                     "finishStream" -> {
                         executor.execute {
                             var completedFile: File? = null
+
                             try {
                                 val stream = frameStream
-                                    ?: throw IllegalStateException("Video stream has not started.")
-                                val expectedSeconds =
-                                    stream.totalFrames.toDouble() / StickmanFrameStream.FPS
+                                    ?: throw IllegalStateException(
+                                        "Video stream has not started."
+                                    )
 
-                                // MAFIX exports silent video only. Do not accept audio
-                                // segments or run an audio muxing/mixing stage here.
+                                val expectedSeconds =
+                                    stream.totalFrames.toDouble() /
+                                        StickmanFrameStream.FPS
+
+                                // Silent MP4 only. No TTS or audio mixing.
                                 val outputFile = stream.finish()
                                 completedFile = outputFile
                                 frameStream = null
@@ -299,16 +327,28 @@ class MainActivity : FlutterActivity() {
                                 )
 
                                 mainHandler.post {
-                                    result.success(outputFile.absolutePath)
+                                    result.success(
+                                        outputFile.absolutePath
+                                    )
                                 }
                             } catch (error: Throwable) {
-                                try { frameStream?.cancel() } catch (_: Throwable) {}
+                                try {
+                                    frameStream?.cancel()
+                                } catch (_: Throwable) {
+                                }
+
                                 frameStream = null
-                                try { completedFile?.delete() } catch (_: Throwable) {}
+
+                                try {
+                                    completedFile?.delete()
+                                } catch (_: Throwable) {
+                                }
+
                                 mainHandler.post {
                                     result.error(
                                         "STICKMAN_RENDER_FAILED",
-                                        error.message ?: "An samu matsala wajen samar da MP4.",
+                                        error.message
+                                            ?: "An samu matsala wajen samar da MP4.",
                                         null
                                     )
                                 }
@@ -331,43 +371,75 @@ class MainActivity : FlutterActivity() {
         }
 
         val extractor = MediaExtractor()
+
         try {
             extractor.setDataSource(file.absolutePath)
+
             var videoTrackFound = false
             var audioTrackFound = false
             var actualDurationUs = 0L
 
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
-                val mime = format.getString(android.media.MediaFormat.KEY_MIME)
-                    ?: continue
+
+                val mime = format.getString(
+                    android.media.MediaFormat.KEY_MIME
+                ) ?: continue
 
                 if (mime.startsWith("audio/")) {
                     audioTrackFound = true
                 }
+
                 if (mime == "video/avc") {
                     videoTrackFound = true
-                    val width = format.getInteger(android.media.MediaFormat.KEY_WIDTH)
-                    val height = format.getInteger(android.media.MediaFormat.KEY_HEIGHT)
-                    check(width == StickmanFrameStream.WIDTH &&
-                        height == StickmanFrameStream.HEIGHT) {
+
+                    val width = format.getInteger(
+                        android.media.MediaFormat.KEY_WIDTH
+                    )
+
+                    val height = format.getInteger(
+                        android.media.MediaFormat.KEY_HEIGHT
+                    )
+
+                    check(
+                        width == StickmanFrameStream.WIDTH &&
+                            height == StickmanFrameStream.HEIGHT
+                    ) {
                         "MP4 dimensions ba su dace ba: ${width}x${height}."
                     }
-                    if (format.containsKey(android.media.MediaFormat.KEY_DURATION)) {
-                        actualDurationUs =
-                            format.getLong(android.media.MediaFormat.KEY_DURATION)
+
+                    if (
+                        format.containsKey(
+                            android.media.MediaFormat.KEY_DURATION
+                        )
+                    ) {
+                        actualDurationUs = format.getLong(
+                            android.media.MediaFormat.KEY_DURATION
+                        )
                     }
                 }
             }
 
-            check(videoTrackFound) { "MP4 bai ƙunshi H.264 video track ba." }
-            check(!audioTrackFound) { "MAFIX silent export bai kamata ya ƙunshi audio ba." }
+            check(videoTrackFound) {
+                "MP4 bai ƙunshi H.264 video track ba."
+            }
 
-            val expectedUs = (expectedSeconds * 1_000_000.0).toLong()
+            check(!audioTrackFound) {
+                "MAFIX silent export bai kamata ya ƙunshi audio ba."
+            }
+
+            val expectedUs =
+                (expectedSeconds * 1_000_000.0).toLong()
+
             val toleranceUs =
                 (2_000_000L / StickmanFrameStream.FPS) + 50_000L
-            check(actualDurationUs > 0L &&
-                kotlin.math.abs(actualDurationUs - expectedUs) <= toleranceUs) {
+
+            check(
+                actualDurationUs > 0L &&
+                    kotlin.math.abs(
+                        actualDurationUs - expectedUs
+                    ) <= toleranceUs
+            ) {
                 "MP4 duration bai dace ba: expected=${expectedUs}us actual=${actualDurationUs}us."
             }
         } finally {
@@ -392,14 +464,17 @@ class MainActivity : FlutterActivity() {
                     MediaStore.MediaColumns.DISPLAY_NAME,
                     "MAFIX_${System.currentTimeMillis()}.mp4"
                 )
+
                 put(
                     MediaStore.MediaColumns.MIME_TYPE,
                     "video/mp4"
                 )
+
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
                     Environment.DIRECTORY_MOVIES + "/MAFIX"
                 )
+
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
 
@@ -455,14 +530,9 @@ class MainActivity : FlutterActivity() {
         executor.shutdownNow()
 
         channel?.setMethodCallHandler(null)
-        stickmanTtsChannel?.setMethodCallHandler(null)
         stickmanVideoChannel?.setMethodCallHandler(null)
 
-        stickmanTtsBridge?.release()
-        stickmanTtsBridge = null
-
         channel = null
-        stickmanTtsChannel = null
         stickmanVideoChannel = null
 
         stickmanVideoRenderer = null
