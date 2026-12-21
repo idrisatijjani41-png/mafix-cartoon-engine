@@ -1,0 +1,63 @@
+MAFIX STICKMAN - PROJECT STATUS (updated 2026-12-20)
+
+NOTHING BELOW HAS BEEN COMPILED OR RUN. The editing session had no Flutter, Dart,
+Android SDK or internet. Only GitHub Actions can prove the build and the tests.
+
+WRITTEN IN THIS SESSION (not yet built)
+[x] Scene planner: durations always add up to the video length, min 1 s per scene,
+    extra beats merged instead of lengthening the video
+[x] Dialogue engine: speaker IDs always valid, "Speaker 2:" labels understood
+[x] Prompt parser: "15-second" / "2-minute" now read (hyphen was ignored)
+[x] Renderer: body turns front/side/back (no more upside-down turn), spine lean,
+    real knee bending, hands, pointing finger, eyebrows and mouth by emotion
+[x] Props drawn on the real hand: phone (raised to the ear while speaking), book,
+    cup, bottle, ball, flag (Iran / USA / Nigeria colours), microphone, bag, laptop
+[x] Outfit colour taken from the plan (blue, green, ...)
+[x] Streaming export: frames go as raw RGBA from Flutter to the Android encoder one at a
+    time (StickmanFrameStream.kt), no PNG files, one reused Bitmap, frames must arrive in
+    order so the count is always duration x 30, audio added afterwards (attachAudio)
+[x] 30 FPS everywhere (frame generator and encoder)
+[x] Old file-based export (renderFrames) kept in place, no longer used by the screen
+[x] Tests added for planner, dialogue, hyphenated durations
+[x] worker/CLOUDFLARE_AI_INSTRUCTIONS.md (the connector could read but not edit the Worker)
+
+STILL OPEN (honest list)
+[ ] Export speed on the Galaxy A14 is NOT measured. The new streaming path should be
+    much faster than the old 13 minutes, but no timing exists until it is run on a phone
+[ ] worker/worker.js (complete, tested with a fake AI) must be pasted into Cloudflare and deployed
+[ ] Android native tests, APK build, end-to-end test on a phone
+[ ] Cartoon Engine removal confirmed by the owner (Stickman only)
+
+
+MAFIX VISUAL STORY / SILENT VIDEO UPDATE (2026-12-21) — v3.1.1
+[x] Worker AI director changed to visual-only planning; no voice_style, TTS,
+    narration or generated dialogue audio in its plan.
+[x] Worker render contract now declares silent MP4 and disabled audio/subtitles.
+[x] Worker plans up to 40 scenes (bounded by duration); scene timings still sum
+    exactly to the prompt-controlled video duration.
+[x] Scenes of 6 seconds or longer are normalized to at least 3 visible action beats.
+[x] Worker prompt now emphasizes physical verbs, object contact, action sequence,
+    character identity, prop state and environment continuity.
+[x] Flutter screen no longer generates local dialogue TTS or sends audio segments.
+[x] Flutter streaming export no longer accepts or forwards audio paths/segments.
+[x] Preview background now switches with the active AI scene instead of staying
+    permanently on scene 0.
+[x] Flutter scene/background handling and AI scene parser raised from 8 to 40.
+[x] Worker syntax check passed; worker.test.mjs passed 32/32 checks using fake AI.
+
+NOT YET VERIFIED
+[ ] Flutter/Dart analyze and Android APK build: Flutter/Dart SDK unavailable here.
+[ ] Native Android MP4 export on a real phone, including verifying no audio track.
+[ ] Real Workers AI output quality, object interactions and continuity: fake-AI tests
+    cannot prove visual quality; must be tested with real prompts and rendered MP4.
+[ ] Cloudflare Worker deployment: not performed.
+[ ] End-to-end preview-vs-export comparison on a device.
+[x] Added dedicated visual interaction poses (pick up, put down, open, close,
+    carry, cook, wash, build, throw and catch) to the stickman animation model.
+[x] Beat object/target/detail metadata is parsed and carried into frame generation;
+    recognized held props can change per beat in preview and export.
+[x] Added test/stickman_visual_action_test.dart for object/target timeline parsing.
+
+[x] Fixed Flutter background verification to support all 40 allowed scenes.
+[x] Worker status and plan response now consistently advertise v3.1.1 and silent-only output; external TTS is outside MAFIX.
+[ ] Flutter analyze/build, Android export test, real Workers AI quality test and Cloudflare deployment remain unverified.
